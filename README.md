@@ -1,40 +1,73 @@
-# ARPIVA
+# ARPIVA — Smart Donation, Relief & Supply Marketplace Platform (MERN Stack)
 
-**ARPIVA** is a full-stack donation management, NGO requirement-matching, pickup-delivery tracking, and platform administration application built with **Flutter (Mobile & Web)** and a **NestJS + TypeScript + Prisma + PostgreSQL** modular monolith backend.
+**ARPIVA** is a full-stack donation management, NGO requirement-matching, supply Marketplace, emergency relief crowdfunding, pickup-delivery tracking, and platform administration application built on the **MERN Stack (MongoDB, Express, React 19, Node.js)**.
+
+It connects **Donors**, **Verified NGOs**, **Pickers**, and **Administrators** through four dedicated role-based web portals backed by an end-to-end transparent lifecycle from listing to verified distribution.
 
 ---
 
-## Overview & User Roles
+## Key Portals & Implemented Features
 
-ARPIVA connects **Donors**, **NGOs**, **Pickers**, and **Administrators** in a transparent end-to-end donation workflow:
+### 1. Donor Portal (`DONOR`)
+- **Explore:** Browse 9 donation categories (`Clothes`, `Food`, `Books`, `Stationery`, `Toys`, `Daily-use essentials`, `Household items`, `Educational materials`, `Animals & Birds`) and inspect verified NGOs with live item requirement progress bars.
+- **Donate Items (Multi-Step Wizard):** Create multi-item donations with item quantities, units, conditions (`NEW`, `GOOD`, `USABLE`), validated photo uploads, saved/new pickup addresses, preferred pickup date/time slot, and idempotent submission.
+- **Supply Marketplace:** Browse Marketplace relief products, select quantities, fund supplies directly for a verified NGO (`UPI_QR` when configured or simulated test checkout), with atomic server-side stock deduction and NGO delivery tracking.
+- **Emergency Incident Relief:** Discover verified crisis campaigns (`FLOOD`, `TRAIN_ACCIDENT`, `FIRE`, `NATURAL_DISASTER`, `MEDICAL_TRAGEDY`, `ANIMAL_WELFARE`, `OTHER`), submit community crisis appeals (moderated by Admin), and contribute funds or track personal contributions.
+- **Animals & Birds Care:** Dedicated tab for donating animal/bird care supplies, ordering shelter items (`Millet Grain`, `Clay Water Bowls`, `Stray Nutrition`, `Vet First-Aid`) directly to verified sanctuaries, or contributing directly to verified animal welfare funds.
+- **Money Donation (UPI QR):** Generate real NGO-specific `upi://pay` QR intents (for NGOs with an Admin-configured UPI ID, minimum configurable INR 1) with an explicit notice that QR generation does not settle or verify payment automatically.
+- **History, Tracking & Certificate:** Filter past donations (`ALL`, `PENDING`, `ACTIVE`, `COMPLETED`), cancel pending donations, view chronological timeline updates with pickup/delivery/distribution proof photos, and print/save an in-browser **Certificate of Donation** modal once receipt is confirmed.
+- **Profile & Support:** Manage profile info, upload avatar, manage pickup addresses, review in-app notifications, and submit/track support complaints.
 
-1. **Donor**
-   - Register/login with JWT + rotating refresh token session management.
-   - Explore donation categories and discover **Admin-verified NGOs** and their active requirements.
-   - Submit multi-item physical donations with uploaded photos, pickup addresses, and preferred pickup slots.
-   - Support verified NGOs via **UPI QR Money Donation** (uses Admin-configured NGO UPI ID with transparent manual verification notice; minimum **INR 1**, configurable in Admin Settings).
-   - View donation history, chronological tracking timeline, notifications, profile settings, and submit support complaints.
+### 2. NGO Portal (`NGO`)
+- **Dashboard & Profile Verification:** Manage organization details, upload organization logo and verification certificates (`REGISTRATION_CERTIFICATE`, `80G_CERTIFICATE`, `TRUST_DEED`, `PAN_CARD`), and track Admin verification status.
+- **Incoming Donations & Direct Picker Dispatch:** Accept or reject donor requests (with reason), assign or reassign verified pickers directly from the NGO's fleet (`POST /api/v1/ngos/me/donations/:id/assign-picker`), inspect pickup/delivery proof photos, independently confirm delivery receipt, and record item distribution with proof photos and partial/completed reconciliation.
+- **Requirements & Marketplace Wishlist:** Publish custom item requirement drives, add Marketplace products directly to NGO requirement drives, and confirm receipt when Donor-funded Marketplace supplies arrive.
+- **Emergency Relief Panels & Picker Fleet:** Launch NGO emergency relief campaigns and register verified Pickers individually under the NGO's fleet (`POST /api/v1/ngos/me/pickers`).
+- **Money QR Logs:** View Admin-configured UPI ID and recorded Donor QR generation intents.
 
-2. **NGO Portal**
-   - Persistent sidebar workspace (`Dashboard`, `Profile`, `Donation Requests`, `Pickups`, `Money QR Logs`, `Settings`).
-   - Register organization profile, upload verification documents, publish item requirements, accept/reject incoming donations, and independently confirm receipt after picker delivery.
+### 3. Picker Portal (`PICKER`)
+- **Profile & Verification:** Register picker details, upload identity verification documents (`DRIVING_LICENSE`, `AADHAAR_ID`, `PROFILE_SELFIE`), and toggle real-time availability.
+- **Open Pool & Active Jobs:** Claim available NGO-accepted donations from the open pickup pool or handle directly assigned jobs from NGOs/Admin.
+- **Enforced Pickup-to-Delivery Proof Workflow:**
+  1. Accept assignment & mark arrived at donor pickup location
+  2. Upload mandatory pickup proof photo & confirm collection (`PICKED_UP`)
+  3. Start transit & mark arrived at NGO (`IN_TRANSIT`)
+  4. Upload mandatory delivery proof photo & confirm handoff (`DELIVERED` — awaiting independent NGO receipt confirmation)
+  5. Report failed pickups with reason when needed
 
-3. **Picker Hub**
-   - Persistent sidebar workspace (`Dashboard`, `Profile`, `Assigned Pickups`, `Active Deliveries`, `Pickup & Delivery Proof`, `History`, `Settings`).
-   - Upload identity verification documents, toggle availability, and execute enforced collection-to-delivery transitions with mandatory pickup and delivery photo proof.
+### 4. Admin Portal (`ADMIN`)
+- **Live Analytics Dashboard:** Real-time MongoDB metrics, status distributions, monthly charts, and recent activity timeline.
+- **Governance & Verification Queues:** Review NGO and Picker registration documents, approve/reject/request info, suspend or reactivate accounts, and configure verified NGO UPI IDs.
+- **Dispatch & Donation Oversight:** Monitor all physical donations, manually assign/reassign/cancel picker dispatches, manage active categories, moderate Marketplace product catalog and order statuses, verify community/NGO emergency relief panels, triage complaints (`OPEN` → `UNDER_REVIEW` → `IN_PROGRESS` → `RESOLVED` → `CLOSED`), export filtered JSON/CSV reports, view audit logs, and adjust platform settings (`minMoneyDonationInr`, `maxMoneyDonationInr`, `maxUploadSizeMb`, `maintenanceMode`).
 
-4. **Admin Panel**
-   - Responsive dashboard displaying real PostgreSQL metrics and charts.
-   - Manage users (search, role filter, activation/suspension with audit reason), NGO & Picker verification queues, NGO UPI IDs, manual Picker assignment/dispatch, physical donations, categories, support complaints (`OPEN` → `UNDER_REVIEW` → `IN_PROGRESS` → `RESOLVED` → `CLOSED`), filtered JSON/CSV reports, append-only audit logs, and system settings.
+---
+
+## Donation Lifecycle Statuses
+
+`PENDING` → `ACCEPTED` → `PICKER_ASSIGNED` → `PICKED_UP` → `IN_TRANSIT` → `DELIVERED` → `RECEIPT_CONFIRMED` → `DISTRIBUTED` → `COMPLETED`
+
+Branch statuses: `REJECTED`, `CANCELLED`, `FAILED_PICKUP` (and `DRAFT` at schema level).
 
 ---
 
 ## Technology Stack
 
-- **Frontend:** Flutter, Dart (`>=3.3.0`), Riverpod, GoRouter, Dio, Material 3, `flutter_secure_storage`, `image_picker`, `qr`, `pdf`, `printing`
-- **Backend:** Node.js, TypeScript, NestJS, Prisma ORM, Argon2id password hashing, Passport JWT, `@nestjs/throttler`, `class-validator`
-- **Database:** PostgreSQL
-- **File Storage:** Local filesystem (`backend/storage/`) for development
+- **Frontend (`frontend/`):** React 19, TypeScript, Vite 6, React Router DOM 7, Axios (with single-flight token refresh), `qrcode.react`, `lucide-react`
+- **Backend (`backend/`):** Node.js, Express 4, Mongoose 8, Argon2id (`argon2`), JWT access + rotating family-tracked refresh tokens, Multer (5 MB limit + magic-byte signature validation), Helmet, CORS, Express Rate Limit, Zod
+- **Database:** MongoDB (`mongodb://127.0.0.1:27017/arpiva`)
+- **Testing:** Vitest + Supertest (`backend/test/api.test.js`)
+
+---
+
+## Security & Reliability Architecture
+
+- **Authentication:** Short-lived JWT access tokens + rotating SHA-256-hashed refresh tokens with token family reuse revocation; Argon2id password hashing; `requireAuth` and role-based `requireRoles(...)` middleware; public self-registration blocks `ADMIN` role (`403`).
+- **Concurrency & Data Integrity:**
+  - Single-flight frontend refresh token lock prevents parallel `401` bursts from triggering false reuse revocations.
+  - Atomic `findOneAndUpdate` stock decrement (`$gte` + `$inc`) with rollback safeguards Marketplace inventory against overselling.
+  - Atomic `$inc` updates protect incident campaign totals (`raisedAmountInr`, `supportersCount`).
+  - Regex-safe search queries via `escapeRegex` across NGO, product, incident, and admin user searches.
+- **File Uploads:** Stored outside the public root under `backend/storage/`, validated by MIME type, file extension, size limit (5 MB), and binary magic bytes (`JPEG`, `PNG`, `WEBP`, `PDF`).
 
 ---
 
@@ -42,80 +75,93 @@ ARPIVA connects **Donors**, **NGOs**, **Pickers**, and **Administrators** in a t
 
 ```text
 ARPIVA/
-├── .gitignore               # Ignores .env, node_modules, dist, storage uploads, Flutter build artifacts
+├── .gitignore
 ├── README.md
-├── backend/                 # NestJS + TypeScript + Prisma + PostgreSQL API
-│   ├── prisma/              # Prisma schema, SQL migrations, and seed.ts
+├── backend/
+│   ├── .env.example
+│   ├── package.json
+│   ├── storage/                  # Local file uploads (ignored in Git except .gitkeep)
 │   ├── src/
-│   │   ├── addresses/       # Donor pickup addresses
-│   │   ├── admin/           # Admin dashboard, verification, dispatch, reports, audit logs, settings
-│   │   ├── auth/            # Registration, login, refresh rotation, logout, password reset
-│   │   ├── categories/      # Donation categories
-│   │   ├── common/          # Shared decorators, guards, enums, filters, utils
-│   │   ├── complaints/      # Support complaints workflow
-│   │   ├── config/          # Environment configuration
-│   │   ├── database/        # PrismaService & DatabaseModule
-│   │   ├── donation-items/  # Donation item records
-│   │   ├── donations/       # Physical donations & UPI QR money intent logging
-│   │   ├── health/          # Health & DB connectivity endpoint
-│   │   ├── ngo-requirements/# NGO item requirement drives
-│   │   ├── ngos/            # NGO registration, documents, acceptance, receipt confirmation
-│   │   ├── notifications/   # Persisted in-app notifications
-│   │   ├── pickers/         # Picker registration, ID documents, availability
-│   │   ├── pickups/         # Picker assignment & pickup/delivery proof workflow
-│   │   ├── tracking/        # Chronological donation tracking timeline
-│   │   ├── uploads/         # Private multipart image/document uploads
-│   │   └── users/           # Authenticated user profile endpoints
-│   ├── storage/             # Local upload storage (kept outside public root)
-│   ├── test/                # Jest E2E test suites
-│   ├── .env.example         # Environment variable template
-│   └── package.json
-└── mobile/                  # Flutter application (Android & Web)
-    ├── assets/              # Images, icons, illustrations
-    ├── lib/
-    │   ├── app/             # App initialization & root widget
-    │   ├── core/            # Theme, GoRouter config, Dio client, secure storage, shared widgets
-    │   ├── features/        # admin, authentication, donation, explore, history, ngo, ngo_discovery, picker, profile
-    │   └── shared/          # Cross-feature models & enums
-    ├── test/                # Flutter widget & unit tests
-    ├── web/                 # Flutter Web entrypoint
-    └── pubspec.yaml
+│   │   ├── app.js                # Express setup, Helmet, CORS, JSON parser, API mounts
+│   │   ├── server.js             # HTTP server bootstrap (default port 3000)
+│   │   ├── seed.js               # Database seeder (categories, products, NGOs, campaigns, settings)
+│   │   ├── config/
+│   │   │   ├── db.js             # MongoDB connection
+│   │   │   └── env.js            # Environment validation
+│   │   ├── middleware/
+│   │   │   ├── auth.js           # requireAuth & requireRoles RBAC guards
+│   │   │   └── errorHandler.js   # Centralized Express error formatting
+│   │   ├── models/
+│   │   │   ├── Donation.js       # Physical donations, items, assignments, proof & distribution
+│   │   │   ├── Incident.js       # IncidentCampaign & IncidentContribution
+│   │   │   ├── Marketplace.js    # Product catalog & MarketplaceOrder
+│   │   │   ├── Misc.js           # Category, Complaint, Notification, AuditLog, SystemSetting, tokens, UploadFile
+│   │   │   ├── MoneyDonation.js  # UPI QR money intent records
+│   │   │   ├── Ngo.js            # NGO profiles, documents, requirements
+│   │   │   ├── Picker.js         # Picker profiles & ID documents
+│   │   │   └── User.js           # Users & saved pickup addresses
+│   │   ├── routes/
+│   │   │   ├── auth.routes.js
+│   │   │   ├── public.routes.js
+│   │   │   ├── users.routes.js
+│   │   │   ├── donations.routes.js
+│   │   │   ├── marketplace.routes.js
+│   │   │   ├── incidents.routes.js
+│   │   │   ├── ngos.routes.js
+│   │   │   ├── pickers.routes.js
+│   │   │   └── admin.routes.js
+│   │   └── utils/
+│   │       ├── regex.js
+│   │       ├── serializeDonation.js
+│   │       └── storage.js
+│   └── test/
+│       └── api.test.js           # End-to-end & regression API test suite (Vitest + Supertest)
+└── frontend/
+    ├── index.html
+    ├── package.json
+    ├── tsconfig.json
+    ├── vite.config.ts            # Dev server on :5173 proxying /api -> http://localhost:3000
+    └── src/
+        ├── App.tsx               # Role-based routing
+        ├── main.tsx
+        ├── api.ts                # Axios client + single-flight JWT refresh interceptor
+        ├── AuthContext.tsx
+        ├── AuthPages.tsx         # Login, Register, Forgot/Reset Password
+        ├── components.tsx        # ArpivaMark, AuthImage, JourneyBar, Notifications, ImpactCertificateModal
+        ├── index.css
+        ├── DonorPortal.tsx
+        ├── NgoPortal.tsx
+        ├── PickerPortal.tsx
+        └── AdminPortal.tsx
 ```
 
 ---
 
 ## Prerequisites
 
-Install the following on your system before running ARPIVA:
-
-1. **Git**
-2. **Node.js** (LTS `v20+` / `v24.x` recommended, with `npm`)
-3. **PostgreSQL** (`15+` / `17+` running locally)
-4. **Flutter SDK** (`>=3.3.0`, verified with `flutter doctor`)
-5. **Browser** (Chrome or Edge for Flutter Web) **and/or Android Studio + Android SDK** (for Android emulator or physical device)
+- **Node.js** (v20+ LTS recommended, with `npm`)
+- **MongoDB** (running locally on `mongodb://127.0.0.1:27017` or a valid MongoDB Atlas URI)
+- **Git**
 
 ---
 
 ## How to Run Locally
 
-### 1. Clone the Repository
+### 1. Clone the repository
 
 ```bash
-git clone <YOUR_GITHUB_REPO_URL>
+git clone https://github.com/<your-username>/<your-repo>.git
 cd ARPIVA
 ```
 
----
-
-### 2. Backend Setup (`backend/`)
+### 2. Configure & Run Backend (`backend/`)
 
 ```bash
 cd backend
 npm install
 ```
 
-#### Configure Environment Variables
-Create `backend/.env` from `.env.example`:
+Create `backend/.env` from `backend/.env.example`:
 
 - **Windows (PowerShell):**
   ```powershell
@@ -126,156 +172,107 @@ Create `backend/.env` from `.env.example`:
   cp .env.example .env
   ```
 
-Edit `backend/.env` with your PostgreSQL credentials and a strong `JWT_ACCESS_SECRET` (at least 32 characters):
+Update `JWT_ACCESS_SECRET` in `backend/.env` (at least 32 characters in production) and confirm `MONGO_URI`.
 
-```env
-NODE_ENV=development
-PORT=3000
-HOST=0.0.0.0
-API_PREFIX=api/v1
-CORS_ORIGIN=*
+Seed the initial database (creates 9 categories, 17 Marketplace products, 3 verified demo NGOs, 4 relief campaigns, default settings, and your Admin account):
 
-DATABASE_URL="postgresql://postgres:YOUR_PASSWORD@localhost:5432/arpiva?schema=public"
+- **Windows (PowerShell):**
+  ```powershell
+  $env:SEED_ADMIN_EMAIL="admin@example.com"; $env:SEED_ADMIN_PASSWORD="StrongPassword123"; npm run seed
+  ```
+- **macOS / Linux (Bash):**
+  ```bash
+  SEED_ADMIN_EMAIL="admin@example.com" SEED_ADMIN_PASSWORD="StrongPassword123" npm run seed
+  ```
 
-JWT_ACCESS_SECRET=CHANGE_ME_LOCAL_DEV_JWT_ACCESS_SECRET_MIN_32_CHARS
-JWT_ACCESS_EXPIRES_IN=15m
-JWT_REFRESH_EXPIRES_DAYS=7
-
-PASSWORD_RESET_EXPIRES_MINUTES=15
-ALLOW_DEV_RESET_TOKEN_PREVIEW=false
-
-STORAGE_ROOT=./storage
-```
-
-#### Create Database, Run Migrations & Seed Data
-1. Create the `arpiva` database in PostgreSQL (if it does not exist yet):
-   ```sql
-   CREATE DATABASE arpiva;
-   ```
-2. Generate the Prisma client, apply all migrations, and run the seed script:
-   ```bash
-   npx prisma generate
-   npx prisma migrate deploy
-   npm run prisma:seed
-   ```
-   *(Optional)* To also seed an initial **Admin** account during seeding, set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` (minimum 8 characters) in your shell before running `npm run prisma:seed`:
-   - **PowerShell:**
-     ```powershell
-     $env:SEED_ADMIN_EMAIL="admin@arpiva.local"; $env:SEED_ADMIN_PASSWORD="StrongAdminPassword123"; npm run prisma:seed
-     ```
-   - **Bash:**
-     ```bash
-     SEED_ADMIN_EMAIL="admin@arpiva.local" SEED_ADMIN_PASSWORD="StrongAdminPassword123" npm run prisma:seed
-     ```
-
-   The seed script creates 8 default donation categories and two verified demo NGOs (password `NgoSeedPassword123`):
-   - `seva.vidya@arpiva.local` (Seva Vidya Foundation)
-   - `asha.trust@arpiva.local` (Asha Annapurna Trust)
-
-#### Start the Backend Server
+Start the backend API (`http://localhost:3000/api/v1/health`):
 
 ```bash
-# Development mode (watch)
-npm run start:dev
+npm run dev
+```
 
-# Or production build
+### 3. Configure & Run Frontend (`frontend/`)
+
+Open a new terminal:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173/` in your browser. Vite automatically proxies `/api` requests to `http://localhost:3000`.
+
+### 4. Seeded Demo Accounts (Development Seeding)
+
+After running `npm run seed`, the following local accounts exist in your database for testing:
+
+| Role | Email | Password |
+| :--- | :--- | :--- |
+| **Admin** | Value set in `SEED_ADMIN_EMAIL` | Value set in `SEED_ADMIN_PASSWORD` |
+| **NGO (Books & Stationery)** | `seva.vidya@arpiva.local` | `NgoSeedPassword123` (dev seed only) |
+| **NGO (Food & Care)** | `asha.trust@arpiva.local` | `NgoSeedPassword123` (dev seed only) |
+| **NGO (Animals & Birds)** | `karuna.jeev@arpiva.local` | `NgoSeedPassword123` (dev seed only) |
+| **Donor / Picker** | Register directly via `/register` | Chosen during sign-up |
+
+> Change or remove demo NGO accounts before deploying to a live public production environment.
+
+---
+
+## API Modules Overview (`/api/v1`)
+
+| Module | Base Prefix | Highlights |
+| :--- | :--- | :--- |
+| **Auth** | `/api/v1/auth` | `POST /register`, `/login`, `/refresh`, `/logout`, `/forgot-password`, `/reset-password`, `GET /me` |
+| **Public** | `/api/v1` | `GET /health`, `/categories`, `/settings/public`, `/ngos`, `/ngos/:id`, `/ngos/:id/requirements`, `/ngos/:id/logo` |
+| **Users & Inbox** | `/api/v1` | `GET/PATCH /users/me`, `POST /users/me/avatar`, `/addresses` CRUD, `/notifications` read tracking |
+| **Donations & Money QR** | `/api/v1` | `POST/GET/PATCH/DELETE /donations`, `GET /donations/:id/tracking`, `POST/GET /donations/money-qr`, `POST/GET /uploads`, `/complaints` |
+| **Marketplace** | `/api/v1` | `GET /products`, `POST /marketplace/orders`, `GET /marketplace/orders/my`, NGO wishlist & delivery confirmation, Admin catalog & order updates |
+| **Emergency Incidents** | `/api/v1` | `GET /incidents`, `POST /incidents/report`, `POST /incidents/:id/donate`, NGO campaigns & Admin verification |
+| **NGO Portal** | `/api/v1/ngos` | `POST /register`, `/me` profile/logo/docs, `/requirements`, `/me/donations` accept/reject/assign-picker/confirm-receipt/distribute, `/me/pickers`, `/me/money-donations` |
+| **Picker Portal** | `/api/v1/pickers` | `POST /register`, `/me` profile/availability/ID docs, `/available-donations`, claim & stage transitions (`confirm`, `arrive-pickup`, `pickup-proof`, `confirm-pickup`, `start-transit`, `arrive-delivery`, `delivery-proof`, `confirm-delivery`, `fail`) |
+| **Admin Panel** | `/api/v1/admin` | `/dashboard`, `/users`, `/ngos` verify/UPI/status, `/pickers` verify/status, `/donations`, `/assignments` dispatch/reassign/cancel, `/categories`, `/complaints`, `/reports` (JSON/CSV), `/audit-logs`, `/settings` |
+
+---
+
+## Testing & Production Build
+
+### Backend API Suite (Vitest + Supertest)
+
+Requires MongoDB running and configured in `backend/.env`:
+
+```bash
+cd backend
+npm test
+```
+
+### Frontend Typecheck & Production Bundle
+
+```bash
+cd frontend
+npx tsc --noEmit
 npm run build
-npm run start:prod
-```
-
-Verify the backend is running and connected to PostgreSQL:
-- Open `http://localhost:3000/api/v1/health` (expected HTTP `200` with `"status": "ok"` and `"database": { "status": "up" }`).
-
----
-
-### 3. Frontend Setup (`mobile/` — Web & Android)
-
-Open a new terminal while keeping the backend running:
-
-```bash
-cd mobile
-flutter pub get
-```
-
-#### Option A: Run on Web (Chrome / Edge)
-
-```bash
-flutter run -d chrome
-```
-
-To build a static web bundle (recommended with `--pwa-strategy=none` to prevent stale service-worker caching during local testing):
-
-```bash
-flutter build web --pwa-strategy=none
-```
-
-Then serve `mobile/build/web` on a local port (for example, using Python):
-
-```bash
-python -m http.server 8085 --directory build/web
-```
-
-Open `http://localhost:8085/` in your browser.
-
-#### Option B: Run on Android Emulator or Physical Device
-
-- If `mobile/android/` is not yet generated on your machine:
-  ```bash
-  flutter create --platforms=android .
-  ```
-- **Android Emulator** (automatically connects to `http://10.0.2.2:3000/api/v1`):
-  ```bash
-  flutter run
-  ```
-- **Physical Android Device** (pass your computer's LAN IP):
-  ```bash
-  flutter run --dart-define=API_BASE_URL=http://<YOUR_PC_LAN_IP>:3000/api/v1
-  ```
-
----
-
-## Running Tests & Code Checks
-
-### Backend (`backend/`)
-```bash
-npm run lint       # TypeScript type-check (tsc --noEmit)
-npm run build      # NestJS production build
-npm test           # Unit tests
-npm run test:e2e   # End-to-end tests
-```
-
-### Frontend (`mobile/`)
-```bash
-flutter analyze --no-fatal-infos
-flutter test
 ```
 
 ---
 
-## Core API Endpoints (`/api/v1`)
+## Current MVP Scope & Missing / Future-Phase Items
 
-| Module | Key Endpoints |
-| ------ | ------------- |
-| **Health** | `GET /health` |
-| **Auth & Users** | `POST /auth/{register,login,refresh,logout,forgot-password,reset-password}`, `GET /auth/me`, `GET /users/me`, `PATCH /users/me` |
-| **Discovery & Donor** | `GET /categories`, `GET /ngos`, `GET /ngos/:id`, `GET /ngos/:id/requirements`, `GET /addresses`, `POST /addresses`, `POST /uploads`, `GET /uploads/:id` |
-| **Donations & Tracking** | `POST /donations`, `GET /donations`, `GET /donations/:id`, `PATCH /donations/:id`, `DELETE /donations/:id`, `GET /donations/:id/tracking`, `POST /donations/money-qr` |
-| **NGO Portal** | `POST /ngos/register`, `GET /ngos/me`, `PATCH /ngos/me`, `POST /ngos/me/documents`, `GET /ngo-requirements`, `POST /ngo-requirements`, `PATCH /ngo-requirements/:id`, `GET /ngos/me/donations`, `POST /ngos/me/donations/:id/{accept,reject,confirm-receipt}` |
-| **Picker Hub** | `POST /pickers/register`, `GET /pickers/me`, `PATCH /pickers/me`, `PATCH /pickers/me/availability`, `POST /pickers/me/documents`, `GET /pickers/me/assignments`, `POST /pickers/assignments/:id/{confirm,arrive-pickup,pickup-proof,confirm-pickup,start-transit,arrive-delivery,delivery-proof,confirm-delivery,fail}` |
-| **Complaints & Notifications** | `POST /complaints`, `GET /complaints/my`, `GET /notifications`, `PATCH /notifications/:id/read` |
-| **Admin** | `GET /admin/dashboard`, `GET /admin/users`, `PATCH /admin/users/:id/status`, `GET /admin/ngos`, `POST /admin/ngos/:id/{verify,approve,reject,request-info}`, `PATCH /admin/ngos/:id/{status,upi}`, `GET /admin/pickers`, `POST /admin/pickers/:id/{verify,approve,reject}`, `PATCH /admin/pickers/:id/status`, `GET /admin/donations`, `GET /admin/assignments`, `POST /admin/donations/:id/assign-picker`, `POST /admin/assignments/:id/{reassign,cancel}`, `GET /admin/categories`, `POST /admin/categories`, `PATCH /admin/categories/:id`, `DELETE /admin/categories/:id`, `GET /admin/complaints`, `PATCH /admin/complaints/:id`, `GET /admin/reports`, `GET /admin/audit-logs`, `GET /admin/settings`, `PATCH /admin/settings`, `GET /admin/money-qr` |
+The core workflows (Donor, NGO, Picker, Admin, Marketplace, Emergency Relief, Animals & Birds, File Uploads, and RBAC Security) are functional, while the following capabilities are intentionally outside the current MVP and planned for production hardening:
+
+1. **Live Payment Gateway Settlement:** UPI QR (`money-qr`, optional on Marketplace & Relief) and Marketplace/Relief test checkouts are intended for MVP transparency/testing only; live Razorpay/Stripe payment gateway webhooks and automatic bank settlement verification are not integrated yet.
+2. **Email / SMS OTP Provider:** `POST /api/v1/auth/forgot-password` generates hashed single-use reset tokens, and sets `externalDeliveryConfigured: false` (supporting a local dev preview flag `ALLOW_DEV_RESET_TOKEN_PREVIEW=true` instead of SMTP/Twilio email or SMS delivery).
+3. **Server-Side PDF Certificates & Public Verification Route:** Donors can print/save a browser-rendered **Certificate of Donation** modal (`window.print()`), whereas server-generated PDF downloads, 80G tax receipt numbering, and a public `/verify/:certId` lookup endpoint are not yet built.
+4. **Live GPS Tracking & WebSocket Notifications:** Tracking displays server-persisted timestamped status milestones (`statusEvents`) and notifications load via API fetch; live map routing and WebSockets/push notifications are not included yet.
+5. **Cloud Object Storage:** Files currently save to local disk under `backend/storage/`; cloud storage (S3/GCS/Cloudinary) is recommended before deploying to ephemeral cloud containers.
+6. **Frontend Automated Tests & CI:** The backend includes a Vitest + Supertest integration suite, while frontend automated component/E2E tests and a GitHub Actions workflow have not been added yet.
 
 ---
 
-## Before Pushing to GitHub
+## GitHub Upload Checklist
 
-1. Ensure `backend/.env` is **never** committed (it is excluded in `.gitignore`).
-2. Check `backend/.env.example` and replace any real local credentials with placeholder values (e.g., `YOUR_PASSWORD`) before staging and committing.
-3. Verify `git status` does not include `backend/node_modules/`, `backend/dist/`, `backend/storage/` uploads, or `mobile/build/`.
+Before running `git push`:
 
-```bash
-git status
-git add .
-git commit -m "Add ARPIVA full-stack application and setup documentation"
-git push -u origin main
-```
+1. Ensure `backend/.env` and any real credentials/secrets are **not** tracked (`git status` should never list `.env`).
+2. Confirm build artifacts (`frontend/dist/`, `*.tsbuildinfo`), `node_modules/`, and uploaded files (`backend/storage/*` other than `.gitkeep`) remain ignored by `.gitignore`.
+3. Stage and commit the complete MERN codebase cleanly before pushing to your GitHub remote.

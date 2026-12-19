@@ -1,0 +1,125 @@
+import { Router } from 'express';
+import mongoose from 'mongoose';
+import { Category, SystemSetting } from '../models/Misc.js';
+import { Ngo } from '../models/Ngo.js';
+import { escapeRegex } from '../utils/regex.js';
+import { resolveStoragePath } from '../utils/storage.js';
+
+const router = Router();
+
+router.get('/health', async (_req, res) => {
+  const dbUp = mongoose.connection.readyState === 1;
+  return res.status(dbUp ? 200 : 503).json({
+    status: dbUp ? 'ok' : 'degraded',
+    service: 'arpiva-mern-backend',
+    timestamp: new Date().toISOString(),
+    database: { status: dbUp ? 'up' : 'down' },
+  });
+});
+
+router.get('/categories', async (_req, res, next) => {
+  try {
+    const categories = await Category.find({ isActive: true }).sort({ categoryName: 1 });
+    return res.json(categories);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/settings/public', async (_req, res, next) => {
+  try {
+    const setting = await SystemSetting.findOne({ key: 'default' });
+    return res.json({
+      minMoneyDonationInr: setting?.minMoneyDonationInr ?? 1,
+      maxMoneyDonationInr: setting?.maxMoneyDonationInr ?? 100000,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/ngos', async (req, res, next) => {
+  try {
+    const onlyVerified = req.query.verified !== 'false';
+    const search = String(req.query.search || '').trim();
+    const safeSearch = search ? escapeRegex(search) : '';
+    const category = String(req.query.category || '').trim();
+    const filter = {
+      isActive: true,
+      ...(onlyVerified ? { verificationStatus: 'VERIFIED' } : {}),
+      ...(category && category !== 'All' ? { acceptedCategories: category } : {}),
+      ...(safeSearch
+        ? {
+            $or: [
+              { organizationName: { $regex: safeSearch, $options: 'i' } },
+              { description: { $regex: safeSearch, $options: 'i' } },
+              { location: { $regex: safeSearch, $options: 'i' } },
+            ],
+          }
+        : {}),
+    };
+    const ngos = await Ngo.find(filter).sort({ organizationName: 1 }).select('-documents');
+    return res.json(
+      ngos.map((n) => {
+        const obj = n.toObject();
+        const activeReqs = (obj.requirements || []).filter((r) => r.status === 'ACTIVE');
+        return {
+          ...obj,
+          id: n._id.toString(),
+          isVerified: n.verificationStatus === 'VERIFIED',
+          activeRequirementsCount: activeReqs.length,
+          activeRequirements: activeReqs,
+        };
+      }),
+    );
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/ngos/:id', async (req, res, next) => {
+  if (['me', 'requirements', 'register'].includes(req.params.id)) return next();
+  try {
+    const ngo = await Ngo.findOne({ _id: req.params.id, isActive: true }).select('-documents');
+    if (!ngo) return res.status(404).json({ statusCode: 404, message: 'NGO not found.' });
+    const obj = ngo.toObject();
+    const activeReqs = (obj.requirements || []).filter((r) => r.status === 'ACTIVE');
+    return res.json({
+      ...obj,
+      id: ngo._id.toString(),
+      isVerified: ngo.verificationStatus === 'VERIFIED',
+      activeRequirementsCount: activeReqs.length,
+      activeRequirements: activeReqs,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/ngos/:id/requirements', async (req, res, next) => {
+  try {
+    const ngo = await Ngo.findOne({ _id: req.params.id, isActive: true }).select('organizationName requirements');
+    if (!ngo) return res.status(404).json({ statusCode: 404, message: 'NGO not found.' });
+    const activeReqs = (ngo.requirements || []).filter((r) => r.status === 'ACTIVE');
+    return res.json(activeReqs);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/ngos/:id/logo', async (req, res, next) => {
+  try {
+    const ngo = await Ngo.findById(req.params.id).select('documents');
+    const logo = (ngo?.documents ?? [])
+      .filter((d) => d.documentType === 'ORGANIZATION_LOGO' && d.mimeType?.startsWith('image/'))
+      .pop();
+    if (!logo) return res.status(404).json({ statusCode: 404, message: 'NGO logo not found.' });
+    res.setHeader('Content-Type', logo.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.sendFile(resolveStoragePath(logo.filePath));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+export default router;

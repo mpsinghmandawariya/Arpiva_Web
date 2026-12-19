@@ -3,25 +3,25 @@
 Thumbs.db
 .vscode/
 .idea/
-*.iml
 
-# Node / NestJS backend
-backend/node_modules/
-backend/dist/
-backend/coverage/
+# Environment & Secrets
+.env
+.env.*
+!.env.example
 backend/.env
-backend/storage/*
-!backend/storage/**/.gitkeep
+backend/.env.*
+!backend/.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
 
-# Flutter / Mobile
-mobile/.dart_tool/
-mobile/.packages
-mobile/build/
-mobile/.flutter-plugins
-mobile/.flutter-plugins-dependencies
-mobile/android/.gradle/
-mobile/android/local.properties
-mobile/android/app/debug/
-mobile/android/app/profile/
-mobile/android/app/release/
+# Backend (Node / Express / MongoDB)
+backend/node_modules/
+backend/storage/*
+!backend/storage/.gitkeep
+
+# Frontend (React / Vite)
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
 *.log
