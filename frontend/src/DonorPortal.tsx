@@ -3,6 +3,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { api } from './api';
 import { useAuth } from './AuthContext';
 import {
+  AboutUsView,
   ArpivaMark,
   AuthImage,
   DonationJourneyBar,
@@ -12,6 +13,7 @@ import {
   ProductVisual,
   StatusBadge,
 } from './components';
+import { DONATION_RADIUS_KM, detectBrowserGps, haversineKm, lookupPlaceCoordinates, parseLatLng, watchBrowserGps } from './geo';
 
 interface DraftItem {
   categoryName: string;
@@ -30,7 +32,7 @@ interface UploadedPhoto {
 
 export function DonorPortal() {
   const { user, logout, refreshUser } = useAuth();
-  const [tab, setTab] = useState<'explore' | 'relief' | 'animals' | 'marketplace' | 'donate' | 'money' | 'history' | 'profile' | 'support'>('explore');
+  const [tab, setTab] = useState<'explore' | 'relief' | 'animals' | 'marketplace' | 'donate' | 'money' | 'history' | 'profile' | 'support' | 'about'>('explore');
   const [animalAmt, setAnimalAmt] = useState(250);
   const [animalNote, setAnimalNote] = useState('');
   const [ngos, setNgos] = useState<any[]>([]);
@@ -62,6 +64,8 @@ export function DonorPortal() {
   const [repTitle, setRepTitle] = useState('');
   const [repType, setRepType] = useState('FLOOD');
   const [repLoc, setRepLoc] = useState('');
+  const [repLat, setRepLat] = useState('');
+  const [repLng, setRepLng] = useState('');
   const [repFamilies, setRepFamilies] = useState(1);
   const [repGoal, setRepGoal] = useState(50000);
   const [repBeneficiary, setRepBeneficiary] = useState('');
@@ -87,6 +91,17 @@ export function DonorPortal() {
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('All');
   const [detailNgo, setDetailNgo] = useState<any>(null);
+  const [donorLocation, setDonorLocation] = useState<{ lat: number; lng: number; label: string } | null>(null);
+  const [nearbyNgos, setNearbyNgos] = useState<any[]>([]);
+  const [pickupNgos, setPickupNgos] = useState<any[]>([]);
+  const [locQuery, setLocQuery] = useState('');
+  const [locBusy, setLocBusy] = useState(false);
+  const [showLocChanger, setShowLocChanger] = useState(false);
+  const [liveGpsActive, setLiveGpsActive] = useState(false);
+  const [gpsLastSync, setGpsLastSync] = useState<string | null>(null);
+  const [streamConnected, setStreamConnected] = useState(false);
+  const donorLocRef = useRef<{ lat: number; lng: number; label: string } | null>(null);
+  const lastWatchCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
 
   // Item Donation Wizard
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
@@ -109,6 +124,8 @@ export function DonorPortal() {
   const [stateName, setStateName] = useState('');
   const [pincode, setPincode] = useState('');
   const [contactNumber, setContactNumber] = useState('');
+  const [addrLat, setAddrLat] = useState('');
+  const [addrLng, setAddrLng] = useState('');
   const [pickupDate, setPickupDate] = useState(new Date(Date.now() + 86400000).toISOString().slice(0, 10));
   const [pickupTimeSlot, setPickupTimeSlot] = useState('10:00 AM - 12:00 PM');
   const [submitting, setSubmitting] = useState(false);
@@ -130,6 +147,8 @@ export function DonorPortal() {
   const [profCity, setProfCity] = useState('');
   const [profVillage, setProfVillage] = useState('');
   const [profPincode, setProfPincode] = useState('');
+  const [profLat, setProfLat] = useState('');
+  const [profLng, setProfLng] = useState('');
   const [profBloodGroup, setProfBloodGroup] = useState('');
   const [profLanguage, setProfLanguage] = useState('English');
   const [profAbout, setProfAbout] = useState('');
@@ -146,6 +165,262 @@ export function DonorPortal() {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     setToast({ text, isError });
     toastTimer.current = window.setTimeout(() => setToast(null), 4000);
+  };
+
+  const applyIncidentCoords = (list: any[], loc: { lat: number; lng: number } | null) => {
+    if (!loc) return list;
+    return list
+      .map((inc) => {
+        const coords = parseLatLng(inc.latitude, inc.longitude);
+        const distanceKm = coords ? haversineKm(loc.lat, loc.lng, coords.lat, coords.lng) : null;
+        return {
+          ...inc,
+          distanceKm,
+          within50Km: distanceKm !== null ? distanceKm <= DONATION_RADIUS_KM : false,
+        };
+      })
+      .sort((a, b) => {
+        if (a.distanceKm != null && b.distanceKm != null) return a.distanceKm - b.distanceKm;
+        if (a.distanceKm != null) return -1;
+        if (b.distanceKm != null) return 1;
+        return 0;
+      });
+  };
+
+  useEffect(() => {
+    donorLocRef.current = donorLocation;
+  }, [donorLocation]);
+
+  useEffect(() => {
+    const es = new EventSource('/api/v1/incidents/stream');
+    es.addEventListener('connected', () => setStreamConnected(true));
+    es.addEventListener('incident_created', (evt) => {
+      try {
+        const created = JSON.parse(evt.data);
+        setIncidents((prev) =>
+          applyIncidentCoords(
+            [created, ...prev.filter((i) => (i.id || i._id) !== (created.id || created._id))],
+            donorLocRef.current,
+          ),
+        );
+        const cCoords = parseLatLng(created.latitude, created.longitude);
+        const dKm =
+          donorLocRef.current && cCoords
+            ? haversineKm(donorLocRef.current.lat, donorLocRef.current.lng, cCoords.lat, cCoords.lng)
+            : null;
+        showToast(
+          dKm !== null && dKm <= DONATION_RADIUS_KM
+            ? `🚨 NEARBY ALERT (${dKm} km away): ${created.title}`
+            : `🚨 Live Incident Alert: ${created.title}`,
+        );
+      } catch {
+        // ignore parse error
+      }
+    });
+    es.addEventListener('incident_verified', (evt) => {
+      try {
+        const verified = JSON.parse(evt.data);
+        api
+          .get('/incidents', donorLocRef.current ? { params: { lat: donorLocRef.current.lat, lng: donorLocRef.current.lng } } : undefined)
+          .then((res) => setIncidents(res.data || []))
+          .catch(() => {});
+        if (verified?.verificationStatus === 'VERIFIED') {
+          showToast(`🚨 Verified Emergency Appeal Open: ${verified.title}`);
+        }
+      } catch {
+        // ignore
+      }
+    });
+    es.addEventListener('incident_donation', (evt) => {
+      try {
+        const { campaign, contribution } = JSON.parse(evt.data);
+        const cid = campaign.id || campaign._id;
+        setIncidents((prev) =>
+          prev.map((inc) =>
+            (inc.id || inc._id) === cid
+              ? {
+                  ...inc,
+                  raisedAmountInr: campaign.raisedAmountInr,
+                  supportersCount: campaign.supportersCount,
+                  recentSupporters: contribution ? [contribution, ...(inc.recentSupporters || [])].slice(0, 6) : inc.recentSupporters,
+                }
+              : inc,
+          ),
+        );
+        setActiveIncident((prev: any) =>
+          prev && (prev.id || prev._id) === cid
+            ? {
+                ...prev,
+                raisedAmountInr: campaign.raisedAmountInr,
+                supportersCount: campaign.supportersCount,
+                recentSupporters: contribution ? [contribution, ...(prev.recentSupporters || [])].slice(0, 10) : prev.recentSupporters,
+              }
+            : prev,
+        );
+      } catch {
+        // ignore
+      }
+    });
+    es.addEventListener('incident_response', (evt) => {
+      try {
+        const updated = JSON.parse(evt.data);
+        const cid = updated.id || updated._id;
+        const latest = updated.liveResponses?.[0];
+        setIncidents((prev) =>
+          prev.map((inc) =>
+            (inc.id || inc._id) === cid
+              ? { ...inc, responseStatus: updated.responseStatus, liveResponses: updated.liveResponses }
+              : inc,
+          ),
+        );
+        setActiveIncident((prev: any) =>
+          prev && (prev.id || prev._id) === cid
+            ? { ...prev, responseStatus: updated.responseStatus, liveResponses: updated.liveResponses }
+            : prev,
+        );
+        if (latest) {
+          showToast(`🚑 ${latest.responderName} (${updated.responseStatus}): ${latest.message}`);
+        }
+      } catch {
+        // ignore
+      }
+    });
+    es.onerror = () => setStreamConnected(false);
+    return () => es.close();
+  }, []);
+
+  useEffect(() => {
+    if (!liveGpsActive) return;
+    lastWatchCoordsRef.current = donorLocRef.current ? { lat: donorLocRef.current.lat, lng: donorLocRef.current.lng } : null;
+    const stopWatch = watchBrowserGps(
+      async ({ latitude, longitude }) => {
+        setGpsLastSync(new Date().toLocaleTimeString());
+        const prev = lastWatchCoordsRef.current;
+        if (prev && haversineKm(prev.lat, prev.lng, latitude, longitude) < 0.05) {
+          return;
+        }
+        lastWatchCoordsRef.current = { lat: latitude, lng: longitude };
+        const label = `Live GPS (${latitude}, ${longitude})`;
+        const loc = { lat: latitude, lng: longitude, label };
+        setDonorLocation(loc);
+        setProfLat(String(latitude));
+        setProfLng(String(longitude));
+        try {
+          const [ngoRes, incRes] = await Promise.all([
+            api.get('/ngos', { params: { lat: latitude, lng: longitude, radiusKm: DONATION_RADIUS_KM } }),
+            api.get('/incidents', { params: { lat: latitude, lng: longitude } }),
+          ]);
+          setNearbyNgos(ngoRes.data || []);
+          setPickupNgos(ngoRes.data || []);
+          setIncidents(incRes.data || []);
+        } catch {
+          // keep previous list if transient network hiccup
+        }
+      },
+      (errMsg) => {
+        showToast(errMsg, true);
+        setLiveGpsActive(false);
+      },
+    );
+    return () => stopWatch();
+  }, [liveGpsActive]);
+
+  const fetchNearbyNgos = async (lat: number, lng: number) => {
+    try {
+      const [res, incRes] = await Promise.all([
+        api.get('/ngos', { params: { lat, lng, radiusKm: DONATION_RADIUS_KM } }),
+        api.get('/incidents', { params: { lat, lng } }).catch(() => ({ data: null })),
+      ]);
+      const list = res.data || [];
+      setNearbyNgos(list);
+      setPickupNgos(list);
+      if (incRes?.data) setIncidents(incRes.data);
+      if (list.length > 0 && (!selectedNgoId || !list.some((x: any) => x.id === selectedNgoId))) {
+        setSelectedNgoId(list[0].id);
+      } else if (list.length === 0) {
+        setSelectedNgoId('');
+      }
+      return list;
+    } catch {
+      return [];
+    }
+  };
+
+  const applyDonorLocation = async (
+    lat: number,
+    lng: number,
+    label: string,
+    opts?: { persistProfile?: boolean; city?: string; pincode?: string },
+  ) => {
+    const loc = { lat, lng, label };
+    setDonorLocation(loc);
+    setShowLocChanger(false);
+    localStorage.setItem(`arpiva_donor_loc_${user?.id || 'guest'}`, JSON.stringify(loc));
+    setProfLat(String(lat));
+    setProfLng(String(lng));
+    if (opts?.city && !profCity) setProfCity(opts.city);
+    if (opts?.pincode && !profPincode) setProfPincode(opts.pincode);
+    if (!addrLat && !addrLng) {
+      setAddrLat(String(lat));
+      setAddrLng(String(lng));
+      if (opts?.city && !city) setCity(opts.city);
+      if (opts?.pincode && !pincode) setPincode(opts.pincode);
+    }
+    if (opts?.persistProfile) {
+      try {
+        await api.patch('/users/me', {
+          latitude: lat,
+          longitude: lng,
+          ...(opts.city ? { city: opts.city } : {}),
+          ...(opts.pincode ? { pincode: opts.pincode } : {}),
+        });
+        await refreshUser();
+      } catch {
+        // non-fatal if offline/retry needed
+      }
+    }
+    const list = await fetchNearbyNgos(lat, lng);
+    showToast(`Location set to ${label}. Found ${list.length} verified NGO(s) within ${DONATION_RADIUS_KM} km.`);
+  };
+
+  const detectDonorExplorerGps = async () => {
+    setLocBusy(true);
+    try {
+      const gps = await detectBrowserGps();
+      const label = [gps.city, gps.state].filter(Boolean).join(', ') || `${gps.latitude}, ${gps.longitude}`;
+      await applyDonorLocation(gps.latitude, gps.longitude, label, {
+        persistProfile: true,
+        city: gps.city,
+        pincode: gps.pincode,
+      });
+    } catch (err: any) {
+      showToast(err?.message || 'Could not detect GPS location.', true);
+    } finally {
+      setLocBusy(false);
+    }
+  };
+
+  const lookupDonorExplorerPlace = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!locQuery.trim()) {
+      showToast('Enter your city, area, or pincode.', true);
+      return;
+    }
+    setLocBusy(true);
+    try {
+      const found = await lookupPlaceCoordinates(locQuery);
+      if (!found) {
+        showToast('Could not locate that place. Try a city name like Jaipur, Delhi, Mumbai, or click Detect GPS.', true);
+        return;
+      }
+      await applyDonorLocation(found.latitude, found.longitude, found.label, {
+        persistProfile: true,
+        city: found.label.split(',')[0]?.trim(),
+      });
+      setLocQuery('');
+    } finally {
+      setLocBusy(false);
+    }
   };
 
   const loadAll = async () => {
@@ -176,7 +451,6 @@ export function DonorPortal() {
       setIncidents(incs.data || []);
       setMyReliefContribs(rc.data || []);
 
-      if (n.data?.length > 0 && !selectedNgoId) setSelectedNgoId(n.data[0].id);
       if (a.data?.length > 0 && !selectedAddressId) {
         const def = a.data.find((x: any) => x.isDefault) || a.data[0];
         setSelectedAddressId(def._id);
@@ -187,10 +461,55 @@ export function DonorPortal() {
         setProfCity(me.data.profile?.city || '');
         setProfVillage(me.data.profile?.village || '');
         setProfPincode(me.data.profile?.pincode || '');
+        setProfLat(me.data.profile?.latitude != null ? String(me.data.profile.latitude) : '');
+        setProfLng(me.data.profile?.longitude != null ? String(me.data.profile.longitude) : '');
         setProfBloodGroup(me.data.profile?.bloodGroup || '');
         setProfLanguage(me.data.profile?.language || 'English');
         setProfAbout(me.data.profile?.about || '');
         setProfImage(me.data.profile?.profileImage || '');
+      }
+
+      // Resolve Donor discovery location (existing session > profile coords > default address coords > localStorage)
+      let resolvedLoc = donorLocation;
+      if (!resolvedLoc) {
+        const profCoords = parseLatLng(me.data?.profile?.latitude, me.data?.profile?.longitude);
+        const defAddr = (a.data || []).find((x: any) => x.isDefault) || (a.data || [])[0];
+        const addrCoords = parseLatLng(defAddr?.latitude, defAddr?.longitude);
+        let storedLoc: { lat: number; lng: number; label: string } | null = null;
+        try {
+          const raw = localStorage.getItem(`arpiva_donor_loc_${me.data?._id || user?.id || 'guest'}`);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parseLatLng(parsed?.lat, parsed?.lng)) storedLoc = parsed;
+          }
+        } catch {
+          // ignore invalid storage
+        }
+
+        if (profCoords) {
+          resolvedLoc = {
+            lat: profCoords.lat,
+            lng: profCoords.lng,
+            label: [me.data.profile?.city, me.data.profile?.pincode].filter(Boolean).join(', ') || `${profCoords.lat}, ${profCoords.lng}`,
+          };
+        } else if (addrCoords) {
+          resolvedLoc = {
+            lat: addrCoords.lat,
+            lng: addrCoords.lng,
+            label: `${defAddr.city}, ${defAddr.state}`,
+          };
+        } else if (storedLoc) {
+          resolvedLoc = storedLoc;
+        }
+        if (resolvedLoc) setDonorLocation(resolvedLoc);
+      }
+
+      if (resolvedLoc) {
+        await fetchNearbyNgos(resolvedLoc.lat, resolvedLoc.lng);
+      } else {
+        setNearbyNgos([]);
+        setPickupNgos([]);
+        if (n.data?.length > 0 && !selectedNgoId) setSelectedNgoId(n.data[0].id);
       }
     } catch (err: any) {
       showToast(err?.response?.data?.message || 'Could not load portal data. Please retry.', true);
@@ -201,7 +520,7 @@ export function DonorPortal() {
     loadAll();
   }, []);
 
-  const filteredNgos = ngos.filter((n) => {
+  const filteredNgos = (donorLocation ? nearbyNgos : []).filter((n) => {
     const matchesCat = activeCategory === 'All' || (n.acceptedCategories || []).includes(activeCategory);
     const q = search.trim().toLowerCase();
     const matchesSearch =
@@ -295,8 +614,9 @@ export function DonorPortal() {
 
       let addrId = selectedAddressId;
       if (!addrId) {
-        if (!addressLine.trim() || !city.trim() || !stateName.trim() || !pincode.trim()) {
-          showToast('Complete all required pickup address fields.', true);
+        const coords = parseLatLng(addrLat, addrLng);
+        if (!addressLine.trim() || !city.trim() || !stateName.trim() || !pincode.trim() || !coords) {
+          showToast('Complete all required pickup address fields and location coordinates.', true);
           setSubmitting(false);
           return;
         }
@@ -307,6 +627,8 @@ export function DonorPortal() {
           state: stateName,
           pincode,
           contactNumber,
+          latitude: coords.lat,
+          longitude: coords.lng,
           isDefault: addresses.length === 0,
         });
         addrId = createdAddr.data._id;
@@ -341,9 +663,14 @@ export function DonorPortal() {
 
   const generateMoneyQr = async (e: React.FormEvent) => {
     e.preventDefault();
+    const targetNgoId = selectedNgoId || ngos[0]?.id || '';
+    if (!targetNgoId) {
+      showToast('No verified NGO is available yet.', true);
+      return;
+    }
     try {
       const res = await api.post('/donations/money-qr', {
-        ngoId: selectedNgoId,
+        ngoId: targetNgoId,
         amountInr: Number(amountInr),
         donorNote: donorNote.trim() || undefined,
       });
@@ -376,6 +703,11 @@ export function DonorPortal() {
 
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const coords = parseLatLng(profLat, profLng);
+    if ((profLat.trim() || profLng.trim()) && !coords) {
+      showToast('Enter valid latitude (-90 to 90) and longitude (-180 to 180) coordinates.', true);
+      return;
+    }
     try {
       await api.patch('/users/me', {
         fullName: profName,
@@ -383,15 +715,83 @@ export function DonorPortal() {
         city: profCity,
         village: profVillage,
         pincode: profPincode,
+        ...(coords ? { latitude: coords.lat, longitude: coords.lng } : {}),
         bloodGroup: profBloodGroup,
         language: profLanguage,
         about: profAbout,
       });
+      if (coords) {
+        const label = [profCity, profPincode].filter(Boolean).join(', ') || `${coords.lat}, ${coords.lng}`;
+        await applyDonorLocation(coords.lat, coords.lng, label, { persistProfile: false });
+      }
       await refreshUser();
       await loadAll();
       showToast('Profile saved successfully.');
     } catch (err: any) {
       showToast(err?.response?.data?.message || 'Failed to save profile.', true);
+    }
+  };
+
+  const detectAddrGps = async () => {
+    setLocBusy(true);
+    try {
+      const gps = await detectBrowserGps();
+      setAddrLat(String(gps.latitude));
+      setAddrLng(String(gps.longitude));
+      if (gps.city && !city.trim()) setCity(gps.city);
+      if (gps.state && !stateName.trim()) setStateName(gps.state);
+      if (gps.pincode && !pincode.trim()) setPincode(gps.pincode);
+      showToast(`Detected pickup coordinates (${gps.latitude}, ${gps.longitude}).`);
+    } catch (err: any) {
+      showToast(err?.message || 'Could not detect GPS coordinates.', true);
+    } finally {
+      setLocBusy(false);
+    }
+  };
+
+  const lookupAddrCoords = async () => {
+    const q = [addressLine, city, stateName, pincode].filter((x) => x.trim()).join(', ');
+    if (!q) {
+      showToast('Enter city, street, or pincode first to find coordinates.', true);
+      return;
+    }
+    setLocBusy(true);
+    try {
+      const found = await lookupPlaceCoordinates(q);
+      if (!found) {
+        showToast('Could not match coordinates for that address. Try a major city name or Detect GPS.', true);
+        return;
+      }
+      setAddrLat(String(found.latitude));
+      setAddrLng(String(found.longitude));
+      showToast(`Pinned pickup coordinates for ${found.label} (${found.latitude}, ${found.longitude}).`);
+    } finally {
+      setLocBusy(false);
+    }
+  };
+
+  const pinCoordsOnExistingAddress = async (addr: any, useGps: boolean) => {
+    setLocBusy(true);
+    try {
+      let coords: { lat: number; lng: number } | null = null;
+      if (useGps) {
+        const gps = await detectBrowserGps();
+        coords = { lat: gps.latitude, lng: gps.longitude };
+      } else {
+        const found = await lookupPlaceCoordinates(`${addr.addressLine}, ${addr.city}, ${addr.state} ${addr.pincode}`);
+        if (found) coords = { lat: found.latitude, lng: found.longitude };
+      }
+      if (!coords) {
+        showToast('Could not determine coordinates for this address.', true);
+        return;
+      }
+      await api.patch(`/addresses/${addr._id}`, { latitude: coords.lat, longitude: coords.lng });
+      showToast(`Coordinates pinned (${coords.lat}, ${coords.lng}).`);
+      await loadAll();
+    } catch (err: any) {
+      showToast(err?.message || err?.response?.data?.message || 'Could not update address coordinates.', true);
+    } finally {
+      setLocBusy(false);
     }
   };
 
@@ -413,15 +813,32 @@ export function DonorPortal() {
 
   const addNewAddressFromProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const coords = parseLatLng(addrLat, addrLng);
+    if (!coords) {
+      showToast('Set address latitude and longitude (use Detect GPS or Find from Address) first.', true);
+      return;
+    }
     try {
-      await api.post('/addresses', { addressLine, landmark, city, state: stateName, pincode, contactNumber, isDefault: addresses.length === 0 });
+      await api.post('/addresses', {
+        addressLine,
+        landmark,
+        city,
+        state: stateName,
+        pincode,
+        contactNumber,
+        latitude: coords.lat,
+        longitude: coords.lng,
+        isDefault: addresses.length === 0,
+      });
       setAddressLine('');
       setLandmark('');
       setCity('');
       setStateName('');
       setPincode('');
       setContactNumber('');
-      showToast('Saved new pickup address.');
+      setAddrLat('');
+      setAddrLng('');
+      showToast('Saved new pickup address with location coordinates.');
       await loadAll();
     } catch (err: any) {
       showToast(err?.response?.data?.message || 'Could not add address.', true);
@@ -501,8 +918,12 @@ export function DonorPortal() {
   const cartTotal = cart.reduce((sum, item) => sum + (item.product?.priceInr || 0) * item.quantity, 0);
 
   const addToCart = (product: any, qty = 1, targetNgoId?: string, reqDriveId?: string | null) => {
+    if ((product?.stockQty ?? 0) <= 0) {
+      showToast('This supply item is currently out of stock.', true);
+      return;
+    }
     if (targetNgoId) setSelectedNgoId(targetNgoId);
-    const safeQty = Math.max(1, Math.min(product.stockQty || 1, qty));
+    const safeQty = Math.max(1, Math.min(product.stockQty, qty));
     setCart((prev) => {
       const existing = prev.find((c) => c.product.id === product.id);
       if (existing) {
@@ -528,10 +949,15 @@ export function DonorPortal() {
   const checkoutMarketplace = async (e: React.FormEvent) => {
     e.preventDefault();
     if (cart.length === 0) return;
+    const targetNgoId = selectedNgoId || ngos[0]?.id || '';
+    if (!targetNgoId) {
+      showToast('Please select a verified NGO recipient.', true);
+      return;
+    }
     setPlacingOrder(true);
     try {
       const res = await api.post('/marketplace/orders', {
-        ngoId: selectedNgoId,
+        ngoId: targetNgoId,
         paymentMethod: mktPayMethod,
         donorNote: mktNote,
         items: cart.map((c) => ({
@@ -592,11 +1018,17 @@ export function DonorPortal() {
 
   const submitIncidentReport = async (e: React.FormEvent) => {
     e.preventDefault();
+    const coords = parseLatLng(repLat, repLng);
+    if ((repLat.trim() || repLng.trim()) && !coords) {
+      showToast('Enter valid latitude and longitude coordinates.', true);
+      return;
+    }
     try {
       await api.post('/incidents/report', {
         title: repTitle,
         incidentType: repType,
         location: repLoc,
+        ...(coords ? { latitude: coords.lat, longitude: coords.lng } : {}),
         affectedFamiliesCount: Number(repFamilies),
         goalAmountInr: Number(repGoal),
         beneficiarySummary: repBeneficiary,
@@ -604,8 +1036,8 @@ export function DonorPortal() {
         photoUrl: repPhotoUrl || undefined,
       });
       setReportIncOpen(false);
-      setRepTitle(''); setRepLoc(''); setRepBeneficiary(''); setRepStory(''); setRepPhotoUrl('');
-      showToast('Incident relief appeal submitted for Admin verification!');
+      setRepTitle(''); setRepLoc(''); setRepLat(''); setRepLng(''); setRepBeneficiary(''); setRepStory(''); setRepPhotoUrl('');
+      showToast('Geo-tagged incident appeal submitted live for Admin verification!');
       await loadAll();
     } catch (err: any) {
       showToast(err?.response?.data?.message || 'Could not submit appeal.', true);
@@ -623,7 +1055,7 @@ export function DonorPortal() {
     return matchesType && matchesSearch;
   });
 
-  const animalNgos = ngos.filter((n) => (n.acceptedCategories || []).includes('Animals & Birds'));
+  const animalNgos = (donorLocation ? nearbyNgos : []).filter((n) => (n.acceptedCategories || []).includes('Animals & Birds'));
   const animalProducts = products.filter((p) => p.categoryName === 'Animals & Birds');
   const animalCampaign = incidents.find((i) => i.incidentType === 'ANIMAL_WELFARE');
 
@@ -658,9 +1090,9 @@ export function DonorPortal() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="sidebar-brand">
+        <button type="button" className="sidebar-brand sidebar-brand-btn" title="Go to Explore Dashboard" onClick={() => setTab('explore')}>
           <ArpivaMark /> ARPIVA • Donor
-        </div>
+        </button>
         <button className={`nav-btn ${tab === 'explore' ? 'active' : ''}`} onClick={() => setTab('explore')}>
           Explore NGOs
         </button>
@@ -688,6 +1120,9 @@ export function DonorPortal() {
         <button className={`nav-btn ${tab === 'support' ? 'active' : ''}`} onClick={() => setTab('support')}>
           Support & Help {complaints.length > 0 && <span className="nav-pill-count">{complaints.length}</span>}
         </button>
+        <button className={`nav-btn ${tab === 'about' ? 'active' : ''}`} onClick={() => setTab('about')}>
+          About Us
+        </button>
 
         <div style={{ marginTop: 'auto', paddingTop: 16 }}>
           <div style={{ fontSize: 13, opacity: 0.85, marginBottom: 8 }}>{user?.fullName}</div>
@@ -703,8 +1138,11 @@ export function DonorPortal() {
 
       <div className="main-wrap">
         <header className="topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span className="badge badge-success">DONOR PORTAL</span>
+            <span className={`badge ${streamConnected ? 'badge-info' : 'badge-neutral'}`}>
+              {streamConnected ? '🟢 LIVE FEED' : 'SYNCING'}
+            </span>
             <span style={{ fontSize: 13, color: 'var(--muted)' }}>
               {donations.length} Donations • {completedCount} Confirmed
             </span>
@@ -735,6 +1173,38 @@ export function DonorPortal() {
                   </button>
                 </div>
               </div>
+
+              {(() => {
+                const nearbyAlert = incidents.find((i) => i.within50Km);
+                if (!nearbyAlert) return null;
+                return (
+                  <div className="card" style={{ marginBottom: 18, background: '#fee4e2', borderColor: '#b42318' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <div>
+                        <strong style={{ color: '#b42318' }}>
+                          🚨 NEARBY LIVE INCIDENT ({nearbyAlert.distanceKm} km away): {nearbyAlert.title}
+                        </strong>
+                        <div style={{ fontSize: 13, marginTop: 2 }}>
+                          {nearbyAlert.location} • Status: <strong>{nearbyAlert.responseStatus || 'REPORTED'}</strong>
+                          {(nearbyAlert.liveResponses || [])[0] && ` — ${nearbyAlert.liveResponses[0].message}`}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => {
+                          setActiveIncident(nearbyAlert);
+                          setReliefAmt(500);
+                          setReliefPayMethod(nearbyAlert.upiId || nearbyAlert.managingNgoId?.upiId ? 'UPI_QR' : 'RELIEF_DIRECT');
+                          setTab('relief');
+                        }}
+                      >
+                        Respond / Donate Now →
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="cause-strip">
                 <button type="button" className="cause-tile" onClick={() => setTab('marketplace')}>
@@ -767,11 +1237,62 @@ export function DonorPortal() {
                 </button>
               </div>
 
+              <div className="card" style={{ marginBottom: 18, background: donorLocation ? '#f7f5ef' : '#fef5e7', borderColor: donorLocation ? 'var(--border)' : 'var(--accent)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                  <div>
+                    <div className="label" style={{ marginBottom: 4 }}>50 KM DONATION RADIUS FILTER</div>
+                    {donorLocation ? (
+                      <div>
+                        <strong>📍 {donorLocation.label}</strong>{' '}
+                        <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                          ({donorLocation.lat}, {donorLocation.lng}) • Showing only verified NGOs within <strong>{DONATION_RADIUS_KM} km</strong>
+                        </span>
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 13.5 }}>
+                        <strong>Share your location</strong> so we only show verified NGOs within <strong>{DONATION_RADIUS_KM} km</strong> for item donations.
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button type="button" className="btn btn-primary btn-sm" onClick={detectDonorExplorerGps} disabled={locBusy}>
+                      {locBusy ? 'Detecting...' : '📍 Detect My GPS Location'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${liveGpsActive ? 'btn-danger' : 'btn-outline'}`}
+                      onClick={() => setLiveGpsActive(!liveGpsActive)}
+                    >
+                      {liveGpsActive ? `📡 Live GPS: ON${gpsLastSync ? ` (${gpsLastSync})` : ''}` : '📡 Start Live GPS Track'}
+                    </button>
+                    {donorLocation && (
+                      <button type="button" className="btn btn-outline btn-sm" onClick={() => setShowLocChanger(!showLocChanger)}>
+                        {showLocChanger ? 'Close' : 'Change City / Location'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {(!donorLocation || showLocChanger) && (
+                  <form onSubmit={lookupDonorExplorerPlace} style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+                    <input
+                      className="input"
+                      style={{ maxWidth: 340 }}
+                      placeholder="Enter your City, Area, or Pincode (e.g. Jaipur, 302015)"
+                      value={locQuery}
+                      onChange={(e) => setLocQuery(e.target.value)}
+                    />
+                    <button type="submit" className="btn btn-outline btn-sm" disabled={locBusy}>
+                      🔍 Find NGOs Within 50 km
+                    </button>
+                  </form>
+                )}
+              </div>
+
               <div style={{ display: 'flex', gap: 12, marginBottom: 14, flexWrap: 'wrap', alignItems: 'center' }}>
                 <input
                   className="input"
                   style={{ maxWidth: 380 }}
-                  placeholder="Search NGOs, cities, or causes..."
+                  placeholder="Search nearby NGOs, cities, or causes..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
@@ -792,9 +1313,20 @@ export function DonorPortal() {
                 ))}
               </div>
 
-              {filteredNgos.length === 0 ? (
+              {!donorLocation ? (
+                <div className="card" style={{ textAlign: 'center', padding: 28 }}>
+                  <h3 style={{ marginTop: 0 }}>Enter or Detect Your Location First</h3>
+                  <p style={{ color: 'var(--muted)', maxWidth: 520, margin: '0 auto 16px' }}>
+                    ARPIVA only allows item donations to NGOs within <strong>{DONATION_RADIUS_KM} km</strong> of your pickup location. Use GPS or enter your city above to reveal nearby verified NGOs.
+                  </p>
+                  <button type="button" className="btn btn-primary" onClick={detectDonorExplorerGps} disabled={locBusy}>
+                    {locBusy ? 'Detecting GPS...' : '📍 Detect My GPS Location'}
+                  </button>
+                </div>
+              ) : filteredNgos.length === 0 ? (
                 <div className="card" style={{ textAlign: 'center', color: 'var(--muted)' }}>
-                  No verified NGOs match "{search}". Clear filters to see all NGOs.
+                  No verified NGOs found within {DONATION_RADIUS_KM} km of {donorLocation.label}
+                  {search ? ` matching "${search}"` : ''}. Try another location or clear category filters.
                 </div>
               ) : (
                 <div className="grid-2">
@@ -814,7 +1346,12 @@ export function DonorPortal() {
                             <div style={{ color: 'var(--muted)', fontSize: 13 }}>{ngo.location}</div>
                           </div>
                         </div>
-                        {ngo.isVerified && <span className="badge badge-success">✓ Verified</span>}
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                          {ngo.isVerified && <span className="badge badge-success">✓ Verified</span>}
+                          {ngo.distanceKm != null && (
+                            <span className="badge badge-info">📏 {ngo.distanceKm} km away</span>
+                          )}
+                        </div>
                       </div>
 
                       <p style={{ fontSize: 13.5, lineHeight: 1.5, margin: '12px 0' }}>{ngo.description}</p>
@@ -874,9 +1411,31 @@ export function DonorPortal() {
                     When floods submerge homes, rail accidents strike, or unexpected tragedies occur, ARPIVA opens dedicated verified relief panels so donors can send immediate aid.
                   </p>
                 </div>
-                <button className="btn btn-accent" onClick={() => setReportIncOpen(true)}>
-                  + Submit Incident Relief Appeal
-                </button>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span className={`badge ${streamConnected ? 'badge-success' : 'badge-neutral'}`}>
+                    {streamConnected ? '🟢 LIVE REAL-TIME STREAM' : 'CONNECTING'}
+                  </span>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${liveGpsActive ? 'btn-primary' : 'btn-outline'}`}
+                    style={liveGpsActive ? undefined : { color: '#fff', borderColor: 'rgba(255,255,255,0.4)' }}
+                    onClick={() => setLiveGpsActive(!liveGpsActive)}
+                  >
+                    {liveGpsActive ? '📡 Live GPS Tracking: ON' : '📡 Enable Live GPS Track'}
+                  </button>
+                  <button
+                    className="btn btn-accent"
+                    onClick={() => {
+                      if (donorLocation && !repLat && !repLng) {
+                        setRepLat(String(donorLocation.lat));
+                        setRepLng(String(donorLocation.lng));
+                      }
+                      setReportIncOpen(true);
+                    }}
+                  >
+                    + Submit Incident Relief Appeal
+                  </button>
+                </div>
               </div>
 
               <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 }}>
@@ -924,13 +1483,27 @@ export function DonorPortal() {
                       <div key={inc.id} className="incident-card">
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                           <span className="urgency-critical">● {inc.urgency} • {typeIcon}</span>
-                          <span className="badge badge-success">✓ Verified Relief</span>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            {inc.distanceKm != null && (
+                              <span className={`badge ${inc.within50Km ? 'badge-danger' : 'badge-info'}`}>
+                                📏 {inc.distanceKm} km away {inc.within50Km ? '• NEARBY' : ''}
+                              </span>
+                            )}
+                            <span className="badge badge-info">{inc.responseStatus || 'REPORTED'}</span>
+                            <span className="badge badge-success">✓ Verified Relief</span>
+                          </div>
                         </div>
 
                         <h3 style={{ margin: '4px 0 0', fontSize: 18 }}>{inc.title}</h3>
                         <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>
                           {inc.location} • <strong>{inc.affectedFamiliesCount} families affected</strong> • {new Date(inc.incidentDate).toLocaleDateString()}
                         </div>
+
+                        {(inc.liveResponses || [])[0] && (
+                          <div style={{ fontSize: 12.5, background: '#f7f5ef', padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)' }}>
+                            <strong>🚑 Live Field Update ({inc.liveResponses[0].responderName}):</strong> {inc.liveResponses[0].message}
+                          </div>
+                        )}
 
                         {inc.photoUrl && (
                           <div className="preview-grid" style={{ marginTop: 4 }}>
@@ -1085,9 +1658,18 @@ export function DonorPortal() {
                 </form>
 
                 <div className="card">
-                  <h2 style={{ marginTop: 0 }}>Verified Animal & Bird Sanctuaries ({animalNgos.length})</h2>
-                  {animalNgos.length === 0 ? (
-                    <p style={{ color: 'var(--muted)' }}>Verified sanctuaries will appear here.</p>
+                  <h2 style={{ marginTop: 0 }}>Nearby Animal & Bird Sanctuaries Within 50 km ({animalNgos.length})</h2>
+                  {!donorLocation ? (
+                    <div style={{ fontSize: 13.5, color: 'var(--muted)' }}>
+                      Set your location in the <strong>Explore NGOs</strong> tab or click below to view verified sanctuaries within 50 km.
+                      <div style={{ marginTop: 10 }}>
+                        <button type="button" className="btn btn-primary btn-sm" onClick={detectDonorExplorerGps} disabled={locBusy}>
+                          {locBusy ? 'Detecting...' : '📍 Detect My GPS Location'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : animalNgos.length === 0 ? (
+                    <p style={{ color: 'var(--muted)' }}>No verified animal & bird sanctuaries found within {DONATION_RADIUS_KM} km of {donorLocation.label}.</p>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                       {animalNgos.map((n) => (
@@ -1151,12 +1733,13 @@ export function DonorPortal() {
                         <button
                           type="button"
                           className="btn btn-primary"
+                          disabled={(p.stockQty || 0) <= 0}
                           onClick={() => {
-                            addToCart(p, q, firstReq?.ngoId || animalNgos[0]?.id, firstReq?.requirementDriveId);
+                            addToCart(p, q, firstReq?.ngoId || animalNgos[0]?.id || ngos[0]?.id, firstReq?.requirementDriveId);
                             setCartOpen(true);
                           }}
                         >
-                          Buy & Donate • ₹{p.priceInr * q}
+                          {(p.stockQty || 0) <= 0 ? 'Out of Stock' : `Buy & Donate • ₹${p.priceInr * q}`}
                         </button>
                       </div>
                     </div>
@@ -1459,11 +2042,35 @@ export function DonorPortal() {
                       <select className="input" value={selectedAddressId} onChange={(e) => setSelectedAddressId(e.target.value)}>
                         {addresses.map((a) => (
                           <option key={a._id} value={a._id}>
-                            {a.addressLine}, {a.city}, {a.state} ({a.pincode}) {a.isDefault ? '★ Default' : ''}
+                            {a.addressLine}, {a.city}, {a.state} ({a.pincode}) {a.latitude != null ? '📍' : '⚠️ No GPS'} {a.isDefault ? '★ Default' : ''}
                           </option>
                         ))}
                         <option value="">+ Enter a new pickup address</option>
                       </select>
+                      {selectedAddressId && (() => {
+                        const chosenAddr = addresses.find((a) => a._id === selectedAddressId);
+                        if (!chosenAddr) return null;
+                        if (chosenAddr.latitude != null && chosenAddr.longitude != null) {
+                          return (
+                            <div style={{ fontSize: 12, color: 'var(--primary)', marginTop: 6 }}>
+                              ✅ Pickup location pinned ({chosenAddr.latitude}, {chosenAddr.longitude}) — eligible for NGOs within {DONATION_RADIUS_KM} km
+                            </div>
+                          );
+                        }
+                        return (
+                          <div style={{ marginTop: 8, padding: 10, borderRadius: 10, background: '#fee4e2', fontSize: 12.5 }}>
+                            This saved address has no coordinates yet. Pin its location to match NGOs within {DONATION_RADIUS_KM} km:
+                            <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                              <button type="button" className="btn btn-outline btn-sm" onClick={() => pinCoordsOnExistingAddress(chosenAddr, true)} disabled={locBusy}>
+                                📍 Use Current GPS
+                              </button>
+                              <button type="button" className="btn btn-outline btn-sm" onClick={() => pinCoordsOnExistingAddress(chosenAddr, false)} disabled={locBusy}>
+                                🔍 Pin from "{chosenAddr.city}"
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
                   {!selectedAddressId && (
@@ -1480,6 +2087,23 @@ export function DonorPortal() {
                         <div><label className="label">City</label><input className="input" value={city} onChange={(e) => setCity(e.target.value)} required /></div>
                         <div><label className="label">State</label><input className="input" value={stateName} onChange={(e) => setStateName(e.target.value)} required /></div>
                         <div><label className="label">Pincode</label><input className="input" value={pincode} onChange={(e) => setPincode(e.target.value)} required /></div>
+                      </div>
+                      <div style={{ background: '#f7f5ef', borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                          <label className="label" style={{ marginBottom: 0 }}>Pickup Coordinates (Required for 50 km NGO Radius) *</label>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button type="button" className="btn btn-outline btn-sm" onClick={detectAddrGps} disabled={locBusy}>
+                              {locBusy ? 'Detecting...' : '📍 Detect My GPS'}
+                            </button>
+                            <button type="button" className="btn btn-outline btn-sm" onClick={lookupAddrCoords} disabled={locBusy}>
+                              🔍 Find from Address/City
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid-2">
+                          <div><label className="label">Latitude *</label><input className="input" value={addrLat} onChange={(e) => setAddrLat(e.target.value)} required placeholder="26.9124" /></div>
+                          <div><label className="label">Longitude *</label><input className="input" value={addrLng} onChange={(e) => setAddrLng(e.target.value)} required placeholder="75.7873" /></div>
+                        </div>
                       </div>
                     </>
                   )}
@@ -1507,15 +2131,47 @@ export function DonorPortal() {
                     <button
                       type="button"
                       className="btn btn-primary"
-                      onClick={() => {
-                        if (!selectedAddressId && (!addressLine.trim() || !city.trim() || !stateName.trim() || !pincode.trim())) {
-                          showToast('Select a saved address or complete all required pickup address fields.', true);
-                          return;
+                      disabled={locBusy}
+                      onClick={async () => {
+                        let pickupCoords: { lat: number; lng: number } | null = null;
+                        if (selectedAddressId) {
+                          const chosenAddr = addresses.find((a) => a._id === selectedAddressId);
+                          pickupCoords = parseLatLng(chosenAddr?.latitude, chosenAddr?.longitude);
+                          if (!pickupCoords) {
+                            showToast('Please pin coordinates on the selected pickup address first (use Detect GPS or Find from City).', true);
+                            return;
+                          }
+                        } else {
+                          if (!addressLine.trim() || !city.trim() || !stateName.trim() || !pincode.trim()) {
+                            showToast('Select a saved address or complete all required pickup address fields.', true);
+                            return;
+                          }
+                          pickupCoords = parseLatLng(addrLat, addrLng);
+                          if (!pickupCoords) {
+                            showToast('Enter pickup latitude and longitude (or click Detect GPS / Find from Address) first.', true);
+                            return;
+                          }
                         }
-                        setStep(3);
+
+                        try {
+                          const res = await api.get('/ngos', {
+                            params: { lat: pickupCoords.lat, lng: pickupCoords.lng, radiusKm: DONATION_RADIUS_KM },
+                          });
+                          const matched = res.data || [];
+                          setPickupNgos(matched);
+                          if (selectedNgoId && !matched.some((n: any) => n.id === selectedNgoId)) {
+                            setSelectedNgoId(matched[0]?.id || '');
+                            showToast(`Updated NGO list to those within ${DONATION_RADIUS_KM} km of your pickup address.`);
+                          } else if (matched.length > 0 && !selectedNgoId) {
+                            setSelectedNgoId(matched[0].id);
+                          }
+                          setStep(3);
+                        } catch (err: any) {
+                          showToast(err?.response?.data?.message || 'Could not filter NGOs by distance.', true);
+                        }
                       }}
                     >
-                      Next: Select NGO
+                      Next: Select NGO (Within 50 km)
                     </button>
                   </div>
                 </>
@@ -1523,35 +2179,47 @@ export function DonorPortal() {
 
               {step === 3 && (
                 <>
-                  <div className="grid-2" style={{ marginBottom: 16 }}>
-                    {ngos.map((n) => (
-                      <div
-                        key={n.id}
-                        className="card card-hover"
-                        style={{
-                          cursor: 'pointer',
-                          borderColor: selectedNgoId === n.id ? 'var(--primary)' : 'var(--border)',
-                          background: selectedNgoId === n.id ? 'var(--primary-light)' : '#fff',
-                        }}
-                        onClick={() => setSelectedNgoId(n.id)}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <strong>{n.organizationName}</strong>
-                          <StatusBadge status={selectedNgoId === n.id ? 'ACTIVE' : 'VERIFIED'} />
-                        </div>
-                        <div style={{ fontSize: 12.5, color: 'var(--muted)', margin: '4px 0' }}>{n.location}</div>
-                        <div style={{ fontSize: 12 }}>{(n.acceptedCategories || []).join(', ')}</div>
-                      </div>
-                    ))}
+                  <div style={{ marginBottom: 14, padding: 12, borderRadius: 12, background: '#f7f5ef', fontSize: 13 }}>
+                    Showing <strong>only verified NGOs within {DONATION_RADIUS_KM} km</strong> of your pickup location (<strong>{pickupNgos.length}</strong> found).
                   </div>
+                  {pickupNgos.length === 0 ? (
+                    <div className="card" style={{ marginBottom: 16, textAlign: 'center', color: 'var(--muted)' }}>
+                      No verified NGOs are registered within {DONATION_RADIUS_KM} km of your selected pickup location yet. Go back to choose a different pickup location.
+                    </div>
+                  ) : (
+                    <div className="grid-2" style={{ marginBottom: 16 }}>
+                      {pickupNgos.map((n) => (
+                        <div
+                          key={n.id}
+                          className="card card-hover"
+                          style={{
+                            cursor: 'pointer',
+                            borderColor: selectedNgoId === n.id ? 'var(--primary)' : 'var(--border)',
+                            background: selectedNgoId === n.id ? 'var(--primary-light)' : '#fff',
+                          }}
+                          onClick={() => setSelectedNgoId(n.id)}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                            <strong>{n.organizationName}</strong>
+                            <StatusBadge status={selectedNgoId === n.id ? 'ACTIVE' : 'VERIFIED'} />
+                          </div>
+                          <div style={{ fontSize: 12.5, color: 'var(--muted)', margin: '4px 0' }}>
+                            {n.location} {n.distanceKm != null && <strong>• 📏 {n.distanceKm} km away</strong>}
+                          </div>
+                          <div style={{ fontSize: 12 }}>{(n.acceptedCategories || []).join(', ')}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div style={{ display: 'flex', gap: 10 }}>
                     <button type="button" className="btn btn-outline" onClick={() => setStep(2)}>Back</button>
                     <button
                       type="button"
                       className="btn btn-primary"
+                      disabled={pickupNgos.length === 0}
                       onClick={() => {
-                        if (!selectedNgoId) {
-                          showToast('Please select a verified NGO recipient.', true);
+                        if (!selectedNgoId || !pickupNgos.some((n) => n.id === selectedNgoId)) {
+                          showToast('Please select a verified NGO within 50 km.', true);
                           return;
                         }
                         setStep(4);
@@ -1566,7 +2234,15 @@ export function DonorPortal() {
               {step === 4 && (
                 <>
                   <div className="card" style={{ background: '#fbfaf5', marginBottom: 16 }}>
-                    <p style={{ marginTop: 0 }}><strong>Selected NGO:</strong> {ngos.find((n) => n.id === selectedNgoId)?.organizationName}</p>
+                    {(() => {
+                      const chosen = pickupNgos.find((n) => n.id === selectedNgoId) || ngos.find((n) => n.id === selectedNgoId);
+                      return (
+                        <p style={{ marginTop: 0 }}>
+                          <strong>Selected NGO:</strong> {chosen?.organizationName}{' '}
+                          {chosen?.distanceKm != null && <span className="badge badge-info">📏 {chosen.distanceKm} km away</span>}
+                        </p>
+                      );
+                    })()}
                     <p><strong>Pickup Schedule:</strong> {pickupDate} ({pickupTimeSlot})</p>
                     <p><strong>Items:</strong> {basket.length > 0 ? basket.map((b) => `${b.itemName} (${b.quantity} ${b.unit})`).join(', ') : `${itemName} (${quantity} ${unit})`}</p>
                     {donationDesc && <p><strong>Notes:</strong> {donationDesc}</p>}
@@ -1601,7 +2277,7 @@ export function DonorPortal() {
                   </p>
                   <div style={{ marginBottom: 12 }}>
                     <label className="label">Verified NGO</label>
-                    <select className="input" value={selectedNgoId} onChange={(e) => { setSelectedNgoId(e.target.value); setQrResult(null); }}>
+                    <select className="input" value={selectedNgoId || ngos[0]?.id || ''} onChange={(e) => { setSelectedNgoId(e.target.value); setQrResult(null); }}>
                       {ngos.map((n) => (
                         <option key={n.id} value={n.id}>
                           {n.organizationName} {n.upiId ? `(${n.upiId})` : '— UPI not configured by Admin yet'}
@@ -1681,6 +2357,8 @@ export function DonorPortal() {
               </div>
             </div>
           )}
+
+          {tab === 'about' && <AboutUsView roleLabel="Donor" />}
 
           {tab === 'history' && (
             <>
@@ -1783,7 +2461,16 @@ export function DonorPortal() {
                   <div>
                     <label className="btn btn-outline btn-sm">
                       Upload Photo
-                      <input type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => uploadAvatar(e.target.files?.[0])} />
+                      <input
+                        type="file"
+                        accept="image/*"
+                        style={{ display: 'none' }}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          uploadAvatar(f);
+                        }}
+                      />
                     </label>
                     <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>{user?.email}</div>
                   </div>
@@ -1796,6 +2483,66 @@ export function DonorPortal() {
                   <div><label className="label">City</label><input className="input" value={profCity} onChange={(e) => setProfCity(e.target.value)} /></div>
                   <div><label className="label">Village</label><input className="input" value={profVillage} onChange={(e) => setProfVillage(e.target.value)} /></div>
                   <div><label className="label">Pincode</label><input className="input" value={profPincode} onChange={(e) => setProfPincode(e.target.value)} /></div>
+                </div>
+                <div style={{ background: '#f7f5ef', borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                    <label className="label" style={{ marginBottom: 0 }}>My Location Coordinates (50 km Discovery Radius)</label>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={locBusy}
+                        onClick={async () => {
+                          setLocBusy(true);
+                          try {
+                            const gps = await detectBrowserGps();
+                            setProfLat(String(gps.latitude));
+                            setProfLng(String(gps.longitude));
+                            if (gps.city && !profCity.trim()) setProfCity(gps.city);
+                            if (gps.pincode && !profPincode.trim()) setProfPincode(gps.pincode);
+                            showToast(`Detected coordinates (${gps.latitude}, ${gps.longitude}). Click Save Profile.`);
+                          } catch (err: any) {
+                            showToast(err?.message || 'Could not detect GPS.', true);
+                          } finally {
+                            setLocBusy(false);
+                          }
+                        }}
+                      >
+                        📍 Detect GPS
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={locBusy}
+                        onClick={async () => {
+                          const q = [profCity, profVillage, profPincode].filter((x) => x.trim()).join(', ');
+                          if (!q) {
+                            showToast('Enter City or Pincode first.', true);
+                            return;
+                          }
+                          setLocBusy(true);
+                          try {
+                            const found = await lookupPlaceCoordinates(q);
+                            if (!found) {
+                              showToast('Could not match city coordinates.', true);
+                              return;
+                            }
+                            setProfLat(String(found.latitude));
+                            setProfLng(String(found.longitude));
+                            showToast(`Found coordinates for ${found.label}. Click Save Profile.`);
+                          } finally {
+                            setLocBusy(false);
+                          }
+                        }}
+                      >
+                        🔍 Find from City
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid-2">
+                    <div><label className="label">Latitude</label><input className="input" value={profLat} onChange={(e) => setProfLat(e.target.value)} placeholder="26.9124" /></div>
+                    <div><label className="label">Longitude</label><input className="input" value={profLng} onChange={(e) => setProfLng(e.target.value)} placeholder="75.7873" /></div>
+                  </div>
                 </div>
                 <div className="grid-2" style={{ marginBottom: 12 }}>
                   <div><label className="label">Blood Group</label><input className="input" value={profBloodGroup} onChange={(e) => setProfBloodGroup(e.target.value)} placeholder="e.g. O+" /></div>
@@ -1819,8 +2566,14 @@ export function DonorPortal() {
                       </div>
                       <div style={{ fontSize: 12.5, color: 'var(--muted)', margin: '4px 0 8px' }}>
                         {a.landmark ? `${a.landmark}, ` : ''}{a.city}, {a.state} {a.pincode}
+                        {a.latitude != null && a.longitude != null ? ` • 📍 ${a.latitude}, ${a.longitude}` : ' • ⚠️ Coordinates missing'}
                       </div>
-                      <div style={{ display: 'flex', gap: 8 }}>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        {a.latitude == null && (
+                          <button type="button" className="btn btn-outline btn-sm" onClick={() => pinCoordsOnExistingAddress(a, true)} disabled={locBusy}>
+                            📍 Pin GPS Coords
+                          </button>
+                        )}
                         {!a.isDefault && <button className="btn btn-outline btn-sm" onClick={() => setDefaultAddr(a._id)}>Set Default</button>}
                         <button className="btn btn-danger btn-sm" onClick={() => deleteAddr(a._id)}>Delete</button>
                       </div>
@@ -1834,10 +2587,16 @@ export function DonorPortal() {
                     <input className="input" placeholder="Landmark" value={landmark} onChange={(e) => setLandmark(e.target.value)} />
                     <input className="input" placeholder="Contact Number" value={contactNumber} onChange={(e) => setContactNumber(e.target.value)} />
                   </div>
-                  <div className="grid-3" style={{ marginBottom: 10 }}>
+                  <div className="grid-3" style={{ marginBottom: 8 }}>
                     <input className="input" placeholder="City" value={city} onChange={(e) => setCity(e.target.value)} required />
                     <input className="input" placeholder="State" value={stateName} onChange={(e) => setStateName(e.target.value)} required />
                     <input className="input" placeholder="Pincode" value={pincode} onChange={(e) => setPincode(e.target.value)} required />
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={detectAddrGps} disabled={locBusy}>📍 Detect GPS</button>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={lookupAddrCoords} disabled={locBusy}>🔍 Find Coords</button>
+                    <input className="input" style={{ flex: 1, minWidth: 100 }} placeholder="Lat *" value={addrLat} onChange={(e) => setAddrLat(e.target.value)} required />
+                    <input className="input" style={{ flex: 1, minWidth: 100 }} placeholder="Lng *" value={addrLng} onChange={(e) => setAddrLng(e.target.value)} required />
                   </div>
                   <button className="btn btn-primary btn-sm">Add Address</button>
                 </form>
@@ -1903,6 +2662,8 @@ export function DonorPortal() {
               </div>
             </div>
           )}
+
+          {tab === 'about' && <AboutUsView roleLabel="Donor" />}
 
           {detailNgo && (
             <div className="modal-backdrop" onClick={() => setDetailNgo(null)}>
@@ -2066,7 +2827,7 @@ export function DonorPortal() {
                   <>
                     <div style={{ marginBottom: 14 }}>
                       <label className="label">Deliver Items Directly To (Verified NGO)</label>
-                      <select className="input" value={selectedNgoId} onChange={(e) => setSelectedNgoId(e.target.value)} required>
+                      <select className="input" value={selectedNgoId || ngos[0]?.id || ''} onChange={(e) => setSelectedNgoId(e.target.value)} required>
                         {ngos.map((n) => (
                           <option key={n.id} value={n.id}>
                             {n.organizationName} ({n.location}) {n.upiId ? '• UPI Configured' : ''}
@@ -2222,6 +2983,19 @@ export function DonorPortal() {
                   </div>
                 </form>
 
+                {(activeIncident.liveResponses || []).length > 0 && (
+                  <div style={{ marginTop: 16 }}>
+                    <h4 style={{ margin: '0 0 8px' }}>Real-Time Response Feed ({activeIncident.responseStatus || 'REPORTED'})</h4>
+                    <div className="supporter-feed">
+                      {activeIncident.liveResponses.map((lr: any, i: number) => (
+                        <div key={i} className="supporter-pill">
+                          <strong>{lr.status}</strong> • {lr.responderName}: {lr.message}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {(activeIncident.recentSupporters || []).length > 0 && (
                   <div style={{ marginTop: 18 }}>
                     <h4 style={{ margin: '0 0 8px' }}>Recent Supporters</h4>
@@ -2238,6 +3012,8 @@ export function DonorPortal() {
               </div>
             </div>
           )}
+
+          {tab === 'about' && <AboutUsView roleLabel="Donor" />}
 
           {reliefReceipt && (
             <div className="modal-backdrop" onClick={() => setReliefReceipt(null)}>
@@ -2282,6 +3058,43 @@ export function DonorPortal() {
                   </div>
                   <div><label className="label">Location</label><input className="input" value={repLoc} onChange={(e) => setRepLoc(e.target.value)} required placeholder="City, District, State" /></div>
                 </div>
+                <div style={{ background: '#f7f5ef', borderRadius: 10, padding: 10, marginBottom: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                    <label className="label" style={{ marginBottom: 0 }}>Incident GPS Coordinates (Real-Time Nearby Alerts)</label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={async () => {
+                          try {
+                            const gps = await detectBrowserGps();
+                            setRepLat(String(gps.latitude));
+                            setRepLng(String(gps.longitude));
+                            if (gps.city && !repLoc.trim()) setRepLoc([gps.city, gps.state].filter(Boolean).join(', '));
+                            showToast(`Stamped live GPS (${gps.latitude}, ${gps.longitude}).`);
+                          } catch (err: any) { showToast(err?.message || 'GPS failed.', true); }
+                        }}
+                      >
+                        📍 Stamp Live GPS
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={async () => {
+                          if (!repLoc.trim()) return;
+                          const f = await lookupPlaceCoordinates(repLoc);
+                          if (f) { setRepLat(String(f.latitude)); setRepLng(String(f.longitude)); }
+                        }}
+                      >
+                        🔍 Find
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid-2">
+                    <input className="input" placeholder="Latitude (optional)" value={repLat} onChange={(e) => setRepLat(e.target.value)} />
+                    <input className="input" placeholder="Longitude (optional)" value={repLng} onChange={(e) => setRepLng(e.target.value)} />
+                  </div>
+                </div>
                 <div className="grid-2" style={{ marginBottom: 10 }}>
                   <div><label className="label">Affected Families</label><input className="input" type="number" min={1} value={repFamilies} onChange={(e) => setRepFamilies(Number(e.target.value))} required /></div>
                   <div><label className="label">Goal Amount (INR)</label><input className="input" type="number" min={500} value={repGoal} onChange={(e) => setRepGoal(Number(e.target.value))} required /></div>
@@ -2290,7 +3103,15 @@ export function DonorPortal() {
                 <div style={{ marginBottom: 10 }}><label className="label">Incident Story & Immediate Needs</label><textarea className="input" rows={3} value={repStory} onChange={(e) => setRepStory(e.target.value)} required /></div>
                 <div style={{ marginBottom: 14 }}>
                   <label className="label">Upload Incident Photo (Optional)</label>
-                  <input type="file" accept="image/*" onChange={(e) => uploadIncidentPhoto(e.target.files?.[0])} />
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      uploadIncidentPhoto(f);
+                    }}
+                  />
                   {repPhotoUrl && <div className="preview-grid"><AuthImage src={repPhotoUrl} alt="Incident" onZoom={setLightboxUrl} /></div>}
                 </div>
                 <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>

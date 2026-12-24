@@ -9,14 +9,32 @@ export interface AuthUser {
   email: string;
   mobile?: string | null;
   role: UserRole;
-  profile?: Record<string, string>;
+  profile?: {
+    city?: string;
+    village?: string;
+    pincode?: string;
+    latitude?: number | null;
+    longitude?: number | null;
+    profileImage?: string | null;
+    [key: string]: any;
+  };
+  addresses?: any[];
 }
 
 interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
   login: (identifier: string, password: string) => Promise<void>;
-  register: (payload: { fullName: string; email: string; mobile?: string; password: string; role: UserRole }) => Promise<void>;
+  register: (payload: {
+    fullName: string;
+    email: string;
+    mobile?: string;
+    password: string;
+    role: UserRole;
+    city?: string;
+    latitude?: number;
+    longitude?: number;
+  }) => Promise<void>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -55,7 +73,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(res.data.user);
   };
 
-  const register = async (payload: { fullName: string; email: string; mobile?: string; password: string; role: UserRole }) => {
+  const register = async (payload: {
+    fullName: string;
+    email: string;
+    mobile?: string;
+    password: string;
+    role: UserRole;
+    city?: string;
+    latitude?: number;
+    longitude?: number;
+  }) => {
     const res = await api.post('/auth/register', payload);
     localStorage.setItem('arpiva_access_token', res.data.accessToken);
     localStorage.setItem('arpiva_refresh_token', res.data.refreshToken);

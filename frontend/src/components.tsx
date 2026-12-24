@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { api } from './api';
 
@@ -212,6 +213,15 @@ export function NotificationBell() {
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open]);
+
   const unread = items.filter((i) => !i.isRead).length;
 
   const markRead = async (id: string) => {
@@ -234,50 +244,96 @@ export function NotificationBell() {
 
   return (
     <>
-      <button className="btn btn-outline btn-sm" onClick={() => { load(); setOpen(true); }} style={{ position: 'relative' }}>
+      <button
+        type="button"
+        className="btn btn-outline btn-sm"
+        aria-expanded={open}
+        aria-label={`Notifications (${unread} unread)`}
+        onClick={() => {
+          load();
+          setOpen((prev) => !prev);
+        }}
+        style={{ position: 'relative' }}
+      >
         🔔 Notifications {unread > 0 && <span className="nav-pill-count">{unread}</span>}
       </button>
-      {open && (
-        <div className="modal-backdrop" onClick={() => setOpen(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <h3 style={{ margin: 0 }}>Notifications ({unread} unread)</h3>
-              <div style={{ display: 'flex', gap: 8 }}>
-                {unread > 0 && <button className="btn btn-outline btn-sm" onClick={markAll}>Mark all read</button>}
-                <button className="btn btn-outline btn-sm" onClick={() => setOpen(false)}>Close</button>
+      {open &&
+        createPortal(
+          <div
+            className="modal-backdrop"
+            style={{ zIndex: 90 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Notifications"
+            onClick={(e) => {
+              if (!(e.target as HTMLElement).closest('.notification-action-btn')) {
+                setOpen(false);
+              }
+            }}
+          >
+            <div className="modal-card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                <h3 style={{ margin: 0 }}>Notifications ({unread} unread)</h3>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {unread > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm notification-action-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        markAll();
+                      }}
+                    >
+                      Mark all read
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => setOpen(false)}>
+                    Close
+                  </button>
+                </div>
               </div>
-            </div>
-            {items.length === 0 ? (
-              <p style={{ color: 'var(--muted)' }}>No notifications yet.</p>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {items.map((n) => (
-                  <div
-                    key={n._id}
-                    className="card"
-                    style={{
-                      padding: 14,
-                      background: n.isRead ? '#fff' : 'var(--primary-light)',
-                      borderColor: n.isRead ? 'var(--border)' : 'var(--primary)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                      <strong style={{ fontSize: 14 }}>{n.title}</strong>
-                      {!n.isRead && (
-                        <button className="btn btn-primary btn-sm" onClick={() => markRead(n._id)}>
-                          Mark read
-                        </button>
-                      )}
+              <p style={{ fontSize: 12, color: 'var(--muted)', margin: '0 0 12px' }}>
+                Click anywhere on the screen or press Esc to close notifications.
+              </p>
+              {items.length === 0 ? (
+                <p style={{ color: 'var(--muted)' }}>No notifications yet.</p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {items.map((n) => (
+                    <div
+                      key={n._id}
+                      className="card"
+                      style={{
+                        padding: 14,
+                        background: n.isRead ? '#fff' : 'var(--primary-light)',
+                        borderColor: n.isRead ? 'var(--border)' : 'var(--primary)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <strong style={{ fontSize: 14 }}>{n.title}</strong>
+                        {!n.isRead && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm notification-action-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              markRead(n._id);
+                            }}
+                          >
+                            Mark read
+                          </button>
+                        )}
+                      </div>
+                      <p style={{ margin: '6px 0 4px', fontSize: 13 }}>{n.message}</p>
+                      <div style={{ fontSize: 11, color: 'var(--muted)' }}>{new Date(n.createdAt).toLocaleString()}</div>
                     </div>
-                    <p style={{ margin: '6px 0 4px', fontSize: 13 }}>{n.message}</p>
-                    <div style={{ fontSize: 11, color: 'var(--muted)' }}>{new Date(n.createdAt).toLocaleString()}</div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
     </>
   );
 }
@@ -370,6 +426,73 @@ export function ProductVisual({ product, onZoom }: { product: any; onZoom?: (url
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+export function AboutUsView({ roleLabel }: { roleLabel?: string }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div className="hero-banner" style={{ marginBottom: 0 }}>
+        <div>
+          <span className="badge" style={{ background: 'rgba(233,185,110,0.22)', color: '#e9b96e', marginBottom: 10 }}>
+            ABOUT ARPIVA {roleLabel ? `• ${roleLabel.toUpperCase()} EDITION` : ''}
+          </span>
+          <h1 style={{ margin: '0 0 8px', fontSize: 28 }}>Give with care. Make a verified difference.</h1>
+          <p style={{ margin: 0, opacity: 0.9, maxWidth: 660, fontSize: 14.5, lineHeight: 1.6 }}>
+            ARPIVA is a transparent, human-centered smart donation, relief logistics, and community welfare platform connecting{' '}
+            <strong>Donors</strong>, <strong>Verified NGOs</strong>, <strong>Field Pickers</strong>, and{' '}
+            <strong>Administrators</strong> from doorstep pickup to verified distribution.
+          </p>
+        </div>
+      </div>
+
+      <div className="grid-2">
+        <div className="card" style={{ borderTop: '4px solid var(--accent)' }}>
+          <div className="label" style={{ color: 'var(--secondary)' }}>FOUNDER & ARCHITECT</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, margin: '8px 0 12px' }}>
+            <div className="brand-mark" style={{ width: 52, height: 52, borderRadius: 14, fontSize: 20 }}>M</div>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 20, color: 'var(--primary)' }}>Mahipal Singh Deora</h2>
+              <div style={{ fontSize: 13, color: 'var(--muted)' }}>Founder of ARPIVA</div>
+            </div>
+          </div>
+          <p style={{ fontSize: 13.5, lineHeight: 1.6, margin: 0, color: 'var(--text)' }}>
+            Founded by <strong>Mahipal Singh Deora</strong> with a clear mission: ensure that every unused household item,
+            rupee of relief aid, and emergency community appeal reaches verified grassroots organizations within your local
+            community with photographic proof, real-time tracking, and zero guesswork.
+          </p>
+        </div>
+
+        <div className="card" style={{ borderTop: '4px solid var(--primary)' }}>
+          <div className="label" style={{ color: 'var(--secondary)' }}>HOW ARPIVA WORKS</div>
+          <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 13.5, lineHeight: 1.7, color: 'var(--text)' }}>
+            <li><strong>50 km Geo-Verified Matching:</strong> Connects Donors directly to Admin-verified NGOs within a 50 km radius using live GPS & Haversine distance filtering.</li>
+            <li><strong>End-to-End Photo Proof:</strong> Tracks item photos, Picker collection proof, delivery proof, NGO receipt confirmation, and distribution records.</li>
+            <li><strong>NGO Supply Marketplace:</strong> Buy requested notebooks, dry rations, winter blankets, and solar lamps straight for partner NGOs.</li>
+            <li><strong>Real-Time Emergency Relief:</strong> Stream live flood, rail accident, fire, medical, and disaster alerts with instant responder status updates.</li>
+            <li><strong>Animals & Birds Sanctuary Aid:</strong> Support bird grain sacks, rooftop water bowls, pet nutrition, and rescue care.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div className="grid-3">
+        <div className="stat-card">
+          <div className="label">LOCAL PROXIMITY RULE</div>
+          <strong style={{ fontSize: 18, color: 'var(--primary)' }}>50 km Verified Radius</strong>
+          <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>Fast, low-carbon neighborhood pickups matched accurately via GPS.</span>
+        </div>
+        <div className="stat-card">
+          <div className="label">MULTI-ROLE GOVERNANCE</div>
+          <strong style={{ fontSize: 18, color: 'var(--primary)' }}>4 Dedicated Portals</strong>
+          <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>Donor, NGO, Picker & Admin workspaces secured by Argon2id & RBAC.</span>
+        </div>
+        <div className="stat-card">
+          <div className="label">TRANSPARENCY PROMISE</div>
+          <strong style={{ fontSize: 18, color: 'var(--primary)' }}>Audit-Backed Impact</strong>
+          <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>Manual UPI QR verification notices, evidence galleries & impact certificates.</span>
+        </div>
+      </div>
     </div>
   );
 }

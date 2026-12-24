@@ -1,5 +1,22 @@
 import mongoose from 'mongoose';
 
+const liveResponseSchema = new mongoose.Schema(
+  {
+    responderId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    responderName: { type: String, required: true },
+    responderRole: { type: String, default: 'RESPONDER' },
+    status: {
+      type: String,
+      enum: ['REPORTED', 'RESPONDING', 'RELIEF_DISPATCHED', 'ON_SITE', 'RESOLVED'],
+      default: 'RESPONDING',
+    },
+    message: { type: String, required: true, trim: true },
+    latitude: { type: Number, default: null },
+    longitude: { type: Number, default: null },
+  },
+  { timestamps: true },
+);
+
 const incidentCampaignSchema = new mongoose.Schema(
   {
     campaignCode: { type: String, required: true, unique: true },
@@ -16,6 +33,15 @@ const incidentCampaignSchema = new mongoose.Schema(
       default: 'HIGH',
     },
     location: { type: String, required: true, trim: true },
+    latitude: { type: Number, default: null },
+    longitude: { type: Number, default: null },
+    responseStatus: {
+      type: String,
+      enum: ['REPORTED', 'RESPONDING', 'RELIEF_DISPATCHED', 'ON_SITE', 'RESOLVED'],
+      default: 'REPORTED',
+      index: true,
+    },
+    liveResponses: [liveResponseSchema],
     incidentDate: { type: Date, default: Date.now },
     affectedFamiliesCount: { type: Number, default: 1, min: 1 },
     beneficiarySummary: { type: String, required: true, trim: true },

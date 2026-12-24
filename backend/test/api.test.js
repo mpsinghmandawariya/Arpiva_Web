@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import mongoose from 'mongoose';
 import { createApp } from '../src/app.js';
 import { connectDb } from '../src/config/db.js';
+import { env } from '../src/config/env.js';
+import { runSeed } from '../src/seed.js';
 
 let app;
 
@@ -13,11 +15,18 @@ const TINY_PNG = Buffer.from(
 );
 
 beforeAll(async () => {
-  await connectDb();
+  const testUrl = new URL(env.mongoUri);
+  testUrl.pathname = `/${(testUrl.pathname.replace(/^\//, '') || 'arpiva')}_test`;
+  process.env.SEED_ADMIN_EMAIL = process.env.SEED_ADMIN_EMAIL || 'mahimahi3286@gmail.com';
+  process.env.SEED_ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD || 'Arpiva,@11';
+  await connectDb(testUrl.toString());
+  await mongoose.connection.dropDatabase();
+  await runSeed({ disconnect: false, uriOverride: testUrl.toString() });
   app = createApp();
 });
 
 afterAll(async () => {
+  await mongoose.connection.dropDatabase();
   await mongoose.disconnect();
 });
 
@@ -142,7 +151,14 @@ describe('ARPIVA MERN Backend API', () => {
     const addrRes = await request(app)
       .post('/api/v1/addresses')
       .set('Authorization', `Bearer ${donorToken}`)
-      .send({ addressLine: '22 Park Ave', city: 'Jaipur', state: 'RJ', pincode: '302015' })
+      .send({
+        addressLine: '22 Park Ave',
+        city: 'Jaipur',
+        state: 'RJ',
+        pincode: '302015',
+        latitude: 26.9124,
+        longitude: 75.7873,
+      })
       .expect(201);
 
     const donRes = await request(app)
@@ -410,7 +426,14 @@ describe('ARPIVA MERN Backend API', () => {
     const addrRes = await request(app)
       .post('/api/v1/addresses')
       .set('Authorization', `Bearer ${donorToken}`)
-      .send({ addressLine: '8 Bird Park', city: 'Jaipur', state: 'RJ', pincode: '302020' })
+      .send({
+        addressLine: '8 Bird Park',
+        city: 'Jaipur',
+        state: 'RJ',
+        pincode: '302020',
+        latitude: 26.8601,
+        longitude: 75.7801,
+      })
       .expect(201);
 
     const donRes = await request(app)
@@ -495,11 +518,19 @@ describe('ARPIVA MERN Backend API', () => {
     const addrRes = await request(app)
       .post('/api/v1/addresses')
       .set('Authorization', `Bearer ${donorToken}`)
-      .send({ addressLine: '22 Check Lane', city: 'Jaipur', state: 'RJ', pincode: '302001' })
+      .send({
+        addressLine: '22 Check Lane',
+        city: 'Jaipur',
+        state: 'RJ',
+        pincode: '302001',
+        latitude: 26.9124,
+        longitude: 75.7873,
+      })
       .expect(201);
 
     const ngosRes = await request(app).get('/api/v1/ngos').expect(200);
-    const targetNgoId = ngosRes.body[0].id;
+    const jaipurNgo = ngosRes.body.find((n) => n.city === 'Jaipur') || ngosRes.body[0];
+    const targetNgoId = jaipurNgo.id;
 
     await request(app)
       .post('/api/v1/donations')
@@ -544,5 +575,281 @@ describe('ARPIVA MERN Backend API', () => {
     const prodsAfterRes = await request(app).get('/api/v1/products').expect(200);
     const prodAfter = prodsAfterRes.body.find((p) => p.id === prod.id);
     expect(Number(prodAfter.stockQty)).toBe(initialStock);
+  });
+
+  it('enforces 50 km radius location matching for NGOs and Donors on listing and physical item donations', async () => {
+    const ts = Date.now();
+    // 1. Jaipur donor coordinates must return Jaipur NGOs (<= 50 km) and exclude Udaipur NGO (~335 km away)
+    const jaipurNearby = await request(app)
+      .get('/api/v1/ngos?lat=26.9124&lng=75.7873&radiusKm=50')
+      .expect(200);
+    expect(jaipurNearby.body.length).toBeGreaterThanOrEqual(2);
+    expect(jaipurNearby.body.every((n) => typeof n.distanceKm === 'number' && n.distanceKm <= 50)).toBe(true);
+    expect(jaipurNearby.body.some((n) => n.organizationName.includes('Asha Annapurna'))).toBe(false);
+
+    // 2. Udaipur coordinates must return Udaipur NGO and exclude Jaipur NGOs
+    const udaipurNearby = await request(app)
+      .get('/api/v1/ngos?lat=24.5854&lng=73.7125&radiusKm=50')
+      .expect(200);
+    expect(udaipurNearby.body.some((n) => n.organizationName.includes('Asha Annapurna'))).toBe(true);
+    expect(udaipurNearby.body.some((n) => n.organizationName.includes('Seva Vidya'))).toBe(false);
+
+    // 3. NGO registration without latitude/longitude must fail with 400
+    const ngoReg = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ fullName: 'Geo NGO', email: `geongo-${ts}@test.local`, password: 'Password123', role: 'NGO' })
+      .expect(201);
+    await request(app)
+      .post('/api/v1/ngos/register')
+      .set('Authorization', `Bearer ${ngoReg.body.accessToken}`)
+      .send({ organizationName: 'No Coords NGO', location: 'Jaipur', description: 'Missing coords' })
+      .expect(400);
+    await request(app)
+      .post('/api/v1/ngos/register')
+      .set('Authorization', `Bearer ${ngoReg.body.accessToken}`)
+      .send({
+        organizationName: 'Geo Verified Test NGO',
+        location: 'Jaipur, Rajasthan',
+        city: 'Jaipur',
+        state: 'Rajasthan',
+        pincode: '302015',
+        latitude: 26.905,
+        longitude: 75.79,
+        description: 'Pinned within Jaipur',
+      })
+      .expect(201);
+
+    // 4. Donor address without coordinates must fail with 400
+    const donorReg = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ fullName: 'Geo Donor', email: `geodonor-${ts}@test.local`, password: 'Password123', role: 'DONOR' })
+      .expect(201);
+    const donorToken = donorReg.body.accessToken;
+
+    await request(app)
+      .post('/api/v1/addresses')
+      .set('Authorization', `Bearer ${donorToken}`)
+      .send({ addressLine: '1 Missing Coords', city: 'Jaipur', state: 'RJ', pincode: '302001' })
+      .expect(400);
+
+    // Save Jaipur pickup address
+    const jprAddr = await request(app)
+      .post('/api/v1/addresses')
+      .set('Authorization', `Bearer ${donorToken}`)
+      .send({
+        addressLine: '55 MI Road',
+        city: 'Jaipur',
+        state: 'RJ',
+        pincode: '302001',
+        latitude: 26.9124,
+        longitude: 75.7873,
+      })
+      .expect(201);
+
+    // 5. Reject item donation to Udaipur NGO (> 50 km away)
+    const udaipurNgo = udaipurNearby.body.find((n) => n.organizationName.includes('Asha Annapurna'));
+    const farReject = await request(app)
+      .post('/api/v1/donations')
+      .set('Authorization', `Bearer ${donorToken}`)
+      .send({
+        ngoId: udaipurNgo.id,
+        addressId: jprAddr.body._id,
+        pickupDate: new Date(Date.now() + 86400000).toISOString(),
+        pickupTimeSlot: '10:00 AM - 12:00 PM',
+        items: [{ categoryName: 'Food', itemName: 'Dry Rations', quantity: 2, unit: 'packs', condition: 'NEW' }],
+      })
+      .expect(400);
+    expect(farReject.body.message).toContain('50 km');
+
+    // 6. Allow item donation to Jaipur NGO (<= 50 km) and persist distanceKm
+    const nearNgo = jaipurNearby.body[0];
+    const okDonation = await request(app)
+      .post('/api/v1/donations')
+      .set('Authorization', `Bearer ${donorToken}`)
+      .send({
+        ngoId: nearNgo.id,
+        addressId: jprAddr.body._id,
+        pickupDate: new Date(Date.now() + 86400000).toISOString(),
+        pickupTimeSlot: '10:00 AM - 12:00 PM',
+        items: [{ categoryName: 'Books', itemName: 'Story Books', quantity: 3, unit: 'books', condition: 'GOOD' }],
+      })
+      .expect(201);
+    expect(typeof okDonation.body.distanceKm).toBe('number');
+    expect(okDonation.body.distanceKm).toBeLessThanOrEqual(50);
+  });
+
+  it('sorts incidents by live GPS distance, broadcasts real-time SSE events, and records live responder updates', async () => {
+    const { default: http } = await import('node:http');
+    const ts = Date.now();
+
+    // 1. Query incidents with Jaipur live GPS coords -> nearest incident within 50 km comes first
+    const nearbyIncs = await request(app).get('/api/v1/incidents?lat=26.9124&lng=75.7873').expect(200);
+    expect(nearbyIncs.body.length).toBeGreaterThanOrEqual(4);
+    expect(nearbyIncs.body[0].within50Km).toBe(true);
+    expect(nearbyIncs.body[0].distanceKm).toBeLessThanOrEqual(50);
+
+    const onlyLocal = await request(app).get('/api/v1/incidents?lat=26.9124&lng=75.7873&onlyNearby=true&radiusKm=50').expect(200);
+    expect(onlyLocal.body.every((i) => i.distanceKm <= 50)).toBe(true);
+
+    // 2. Donor reports geo-tagged crisis; Admin logs in; verified NGO dispatches real-time response over live SSE
+    const donorReg = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ fullName: 'Live Reporter', email: `reporter-${ts}@test.local`, password: 'Password123', role: 'DONOR' })
+      .expect(201);
+    const repRes = await request(app)
+      .post('/api/v1/incidents/report')
+      .set('Authorization', `Bearer ${donorReg.body.accessToken}`)
+      .send({
+        title: `Live GPS Flash Flood ${ts}`,
+        incidentType: 'FLOOD',
+        location: 'Sodala, Jaipur',
+        latitude: 26.898,
+        longitude: 75.77,
+        affectedFamiliesCount: 6,
+        goalAmountInr: 35000,
+        beneficiarySummary: '6 flooded homes near Sodala underpass',
+        story: 'Urgent dry food and rescue support required.',
+      })
+      .expect(201);
+    expect(repRes.body.latitude).toBe(26.898);
+
+    const adminLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ identifier: 'mahimahi3286@gmail.com', password: 'Arpiva,@11' })
+      .expect(200);
+    await request(app)
+      .post(`/api/v1/admin/incidents/${repRes.body.id}/verify`)
+      .set('Authorization', `Bearer ${adminLogin.body.accessToken}`)
+      .send({ status: 'VERIFIED' })
+      .expect(200);
+
+    const ngoLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ identifier: 'seva.vidya@arpiva.local', password: 'NgoSeedPassword123' })
+      .expect(200);
+
+    // Connect real SSE stream and verify real-time push on POST /incidents/:id/respond
+    const srv = http.createServer(app);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const { port } = srv.address();
+    const ac = new AbortController();
+    try {
+      const sseResp = await fetch(`http://127.0.0.1:${port}/api/v1/incidents/stream`, { signal: ac.signal });
+      expect(sseResp.status).toBe(200);
+      const reader = sseResp.body.getReader();
+      const decoder = new TextDecoder();
+
+      const firstChunk = await reader.read();
+      expect(decoder.decode(firstChunk.value)).toContain('event: connected');
+
+      const respondRes = await request(app)
+        .post(`/api/v1/incidents/${repRes.body.id}/respond`)
+        .set('Authorization', `Bearer ${ngoLogin.body.accessToken}`)
+        .send({
+          status: 'ON_SITE',
+          message: 'Volunteer team arrived on site with water and ration packs.',
+          latitude: 26.8982,
+          longitude: 75.7705,
+        })
+        .expect(201);
+      expect(respondRes.body.responseStatus).toBe('ON_SITE');
+      expect(respondRes.body.liveResponses[0].responderName).toContain('Seva Vidya');
+
+      const secondChunk = await reader.read();
+      const sseText = decoder.decode(secondChunk.value);
+      expect(sseText).toContain('event: incident_response');
+      expect(sseText).toContain('ON_SITE');
+      await reader.cancel();
+    } finally {
+      ac.abort();
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it('enforces one-time approve guards, protects ADMIN accounts from suspension, and validates PATCH /donations/:id items', async () => {
+    const ts = Date.now();
+    const adminLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ identifier: 'mahimahi3286@gmail.com', password: 'Arpiva,@11' })
+      .expect(200);
+    const adminToken = adminLogin.body.accessToken;
+    const adminId = adminLogin.body.user.id;
+
+    // 1. Admin cannot be suspended
+    await request(app)
+      .patch(`/api/v1/admin/users/${adminId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ active: false, reason: 'Self-disable attempt' })
+      .expect(403);
+
+    // 2. Seeded verified NGO cannot be re-approved while already VERIFIED
+    const ngos = await request(app).get('/api/v1/admin/ngos').set('Authorization', `Bearer ${adminToken}`).expect(200);
+    const verifiedNgo = ngos.body.find((n) => n.verificationStatus === 'VERIFIED');
+    expect(verifiedNgo).toBeTruthy();
+    await request(app)
+      .post(`/api/v1/admin/ngos/${verifiedNgo._id}/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'VERIFIED' })
+      .expect(400);
+
+    // 3. Verified picker cannot be re-approved while already VERIFIED
+    const pkUser = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ fullName: 'OneTime Picker', email: `otp-${ts}@test.local`, password: 'Password123', role: 'PICKER' })
+      .expect(201);
+    const pkProfile = await request(app)
+      .post('/api/v1/pickers/register')
+      .set('Authorization', `Bearer ${pkUser.body.accessToken}`)
+      .send({ fullName: 'OneTime Picker', mobile: `94${String(ts).slice(-8)}`, addressLine: '1 Road', city: 'Jaipur', pincode: '302001' })
+      .expect(201);
+    await request(app)
+      .post(`/api/v1/admin/pickers/${pkProfile.body.id}/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'VERIFIED' })
+      .expect(200);
+    await request(app)
+      .post(`/api/v1/admin/pickers/${pkProfile.body.id}/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'VERIFIED' })
+      .expect(400);
+
+    // 4. Verified incident cannot be re-approved while already VERIFIED
+    const incs = await request(app).get('/api/v1/admin/incidents').set('Authorization', `Bearer ${adminToken}`).expect(200);
+    const verifiedInc = incs.body.find((i) => i.verificationStatus === 'VERIFIED');
+    expect(verifiedInc).toBeTruthy();
+    await request(app)
+      .post(`/api/v1/admin/incidents/${verifiedInc._id}/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'VERIFIED' })
+      .expect(400);
+
+    // 5. PATCH /donations/:id rejects empty itemName or invalid quantity
+    const donorReg = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ fullName: 'Patch Donor', email: `patchd-${ts}@test.local`, password: 'Password123', role: 'DONOR' })
+      .expect(201);
+    const donorToken = donorReg.body.accessToken;
+    const addr = await request(app)
+      .post('/api/v1/addresses')
+      .set('Authorization', `Bearer ${donorToken}`)
+      .send({ addressLine: '10 MI Rd', city: 'Jaipur', state: 'RJ', pincode: '302001', latitude: 26.9124, longitude: 75.7873 })
+      .expect(201);
+    const pubNgos = await request(app).get('/api/v1/ngos?lat=26.9124&lng=75.7873&radiusKm=50').expect(200);
+    const don = await request(app)
+      .post('/api/v1/donations')
+      .set('Authorization', `Bearer ${donorToken}`)
+      .send({
+        ngoId: pubNgos.body[0].id,
+        addressId: addr.body._id,
+        pickupDate: new Date(Date.now() + 86400000).toISOString(),
+        pickupTimeSlot: '10:00 AM - 12:00 PM',
+        items: [{ categoryName: 'Books', itemName: 'Notebooks', quantity: 2, unit: 'packs', condition: 'NEW' }],
+      })
+      .expect(201);
+    await request(app)
+      .patch(`/api/v1/donations/${don.body.id}`)
+      .set('Authorization', `Bearer ${donorToken}`)
+      .send({ items: [{ categoryName: 'Books', itemName: '   ', quantity: 0 }] })
+      .expect(400);
   });
 });

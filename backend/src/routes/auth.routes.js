@@ -8,12 +8,13 @@ import { env } from '../config/env.js';
 import { requireAuth } from '../middleware/auth.js';
 import { PasswordResetToken, RefreshToken } from '../models/Misc.js';
 import { User } from '../models/User.js';
+import { parseLatLngPair } from '../utils/geo.js';
 
 const router = Router();
 
 const authLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 20,
+  max: process.env.VITEST ? 500 : 60,
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -26,6 +27,9 @@ const registerSchema = z.object({
   mobile: z.string().trim().regex(/^\+?[0-9]{10,15}$/).optional().or(z.literal('')),
   password: z.string().regex(PASSWORD_REGEX, 'Password must be 8-72 chars with uppercase, lowercase, and a number.'),
   role: z.enum(['DONOR', 'NGO', 'PICKER', 'ADMIN']).optional(),
+  city: z.string().trim().max(120).optional(),
+  latitude: z.union([z.number(), z.string()]).optional(),
+  longitude: z.union([z.number(), z.string()]).optional(),
 });
 
 const loginSchema = z.object({
@@ -76,6 +80,10 @@ router.post('/register', authLimiter, async (req, res, next) => {
     if (dto.role === 'ADMIN') {
       return res.status(403).json({ statusCode: 403, message: 'Administrator accounts cannot be created publicly.' });
     }
+    const regCoords = parseLatLngPair(dto.latitude, dto.longitude);
+    if (regCoords.provided && !regCoords.valid) {
+      return res.status(400).json({ statusCode: 400, message: 'Invalid latitude/longitude coordinates.' });
+    }
     const passwordHash = await argon2.hash(dto.password, { type: argon2.argon2id });
     const user = await User.create({
       fullName: dto.fullName,
@@ -83,7 +91,11 @@ router.post('/register', authLimiter, async (req, res, next) => {
       mobile: dto.mobile || undefined,
       passwordHash,
       role: dto.role ?? 'DONOR',
-      profile: { language: 'English' },
+      profile: {
+        language: 'English',
+        ...(dto.city ? { city: dto.city } : {}),
+        ...(regCoords.valid ? { latitude: regCoords.lat, longitude: regCoords.lng } : {}),
+      },
     });
     const session = await issueSession(user);
     return res.status(201).json(session);

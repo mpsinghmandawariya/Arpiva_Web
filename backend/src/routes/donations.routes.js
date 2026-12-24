@@ -7,6 +7,7 @@ import { Complaint, Notification, SystemSetting, UploadFile } from '../models/Mi
 import { MoneyDonation } from '../models/MoneyDonation.js';
 import { Ngo } from '../models/Ngo.js';
 import { User } from '../models/User.js';
+import { MAX_DONATION_RADIUS_KM, haversineDistanceKm, parseLatLngPair } from '../utils/geo.js';
 import { serializeDonation } from '../utils/serializeDonation.js';
 import { MAX_UPLOAD_SIZE_BYTES, resolveStoragePath, saveValidatedFile } from '../utils/storage.js';
 
@@ -14,6 +15,36 @@ const router = Router();
 const upload = multer({ limits: { fileSize: MAX_UPLOAD_SIZE_BYTES + 1024 } });
 
 const ALLOWED_EVIDENCE_TYPES = ['ITEM_PHOTO', 'PICKUP_PROOF', 'DELIVERY_PROOF', 'DISTRIBUTION_PROOF'];
+
+function normalizeAndValidateItems(items) {
+  if (!Array.isArray(items) || items.length === 0) {
+    const err = new Error('At least one donation item is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+  return items.map((i) => {
+    const itemName = String(i?.itemName ?? '').trim();
+    if (!itemName) {
+      const err = new Error('Every donation item must include an itemName.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const qty = Number(i?.quantity);
+    if (!Number.isFinite(qty) || qty < 1) {
+      const err = new Error('Every donation item quantity must be at least 1.');
+      err.statusCode = 400;
+      throw err;
+    }
+    return {
+      categoryName: String(i?.categoryName || 'General'),
+      itemName,
+      description: String(i?.description ?? '').trim(),
+      quantity: Math.floor(qty),
+      unit: String(i?.unit || 'pieces').trim(),
+      condition: ['NEW', 'GOOD', 'USABLE'].includes(i?.condition) ? i.condition : 'GOOD',
+    };
+  });
+}
 
 router.post('/uploads', requireAuth, upload.single('file'), async (req, res, next) => {
   try {
@@ -138,21 +169,38 @@ router.post('/donations', requireAuth, requireRoles('DONOR'), async (req, res, n
     if (!addr) {
       return res.status(404).json({ statusCode: 404, message: 'Pickup address not found.' });
     }
-    if (!Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ statusCode: 400, message: 'At least one donation item is required.' });
+    let donorCoords = parseLatLngPair(addr.latitude, addr.longitude);
+    if (!donorCoords.valid) donorCoords = parseLatLngPair(req.body?.donorLatitude, req.body?.donorLongitude);
+    if (!donorCoords.valid) donorCoords = parseLatLngPair(user?.profile?.latitude, user?.profile?.longitude);
+    if (!donorCoords.valid) {
+      return res.status(400).json({
+        statusCode: 400,
+        message: 'Pickup location coordinates (latitude and longitude) are required to donate items within 50 km.',
+      });
     }
-    for (const it of items) {
-      if (!it?.itemName || !String(it.itemName).trim()) {
-        return res.status(400).json({ statusCode: 400, message: 'Every donation item must include an itemName.' });
-      }
-      if (!Number.isFinite(Number(it.quantity)) || Number(it.quantity) < 1) {
-        return res.status(400).json({ statusCode: 400, message: 'Every donation item quantity must be at least 1.' });
-      }
+    const ngoCoords = parseLatLngPair(ngo.latitude, ngo.longitude);
+    if (!ngoCoords.valid) {
+      return res.status(400).json({
+        statusCode: 400,
+        message: 'Selected NGO has not set its service location coordinates yet.',
+      });
     }
+    const distanceKm = haversineDistanceKm(donorCoords.lat, donorCoords.lng, ngoCoords.lat, ngoCoords.lng);
+    if (distanceKm > MAX_DONATION_RADIUS_KM) {
+      return res.status(400).json({
+        statusCode: 400,
+        message: `Item donations are allowed only within ${MAX_DONATION_RADIUS_KM} km. ${ngo.organizationName} is ${distanceKm} km away from your pickup location.`,
+      });
+    }
+    const normalizedItems = normalizeAndValidateItems(items);
     const dt = new Date(pickupDate);
     if (Number.isNaN(dt.getTime())) {
       return res.status(400).json({ statusCode: 400, message: 'Invalid pickup date.' });
     }
+    const ownedFileIds =
+      Array.isArray(evidenceFileIds) && evidenceFileIds.length > 0
+        ? (await UploadFile.find({ _id: { $in: evidenceFileIds }, uploadedBy: req.user.id }).select('_id')).map((f) => f._id)
+        : [];
     const code = `ARP-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${randomBytes(3).toString('hex').toUpperCase()}`;
     const donation = await Donation.create({
       donationCode: code,
@@ -165,20 +213,16 @@ router.post('/donations', requireAuth, requireRoles('DONOR'), async (req, res, n
         state: addr.state,
         pincode: addr.pincode,
         contactNumber: addr.contactNumber || user.mobile || '',
+        latitude: donorCoords.lat,
+        longitude: donorCoords.lng,
       },
+      distanceKm,
       description: String(description ?? '').trim(),
       pickupDate: dt,
       pickupTimeSlot: String(pickupTimeSlot ?? '10:00 AM - 12:00 PM').trim(),
       status: 'PENDING',
-      items: items.map((i) => ({
-        categoryName: String(i.categoryName || 'General'),
-        itemName: String(i.itemName).trim(),
-        description: String(i.description ?? '').trim(),
-        quantity: Number(i.quantity) || 1,
-        unit: String(i.unit || 'pieces').trim(),
-        condition: i.condition || 'GOOD',
-      })),
-      evidenceFileIds: Array.isArray(evidenceFileIds) ? evidenceFileIds : [],
+      items: normalizedItems,
+      evidenceFileIds: ownedFileIds,
       statusEvents: [
         {
           status: 'PENDING',
@@ -188,9 +232,9 @@ router.post('/donations', requireAuth, requireRoles('DONOR'), async (req, res, n
         },
       ],
     });
-    if (Array.isArray(evidenceFileIds) && evidenceFileIds.length > 0) {
+    if (ownedFileIds.length > 0) {
       await UploadFile.updateMany(
-        { _id: { $in: evidenceFileIds }, uploadedBy: req.user.id },
+        { _id: { $in: ownedFileIds }, uploadedBy: req.user.id },
         { donationId: donation._id },
       );
     }
@@ -256,15 +300,8 @@ router.patch('/donations/:id', requireAuth, requireRoles('DONOR'), async (req, r
       }
       donation.pickupDate = dt;
     }
-    if (Array.isArray(items) && items.length > 0) {
-      donation.items = items.map((i) => ({
-        categoryName: String(i.categoryName || 'General'),
-        itemName: String(i.itemName).trim(),
-        description: String(i.description ?? '').trim(),
-        quantity: Number(i.quantity) || 1,
-        unit: String(i.unit || 'pieces').trim(),
-        condition: i.condition || 'GOOD',
-      }));
+    if (items !== undefined) {
+      donation.items = normalizeAndValidateItems(items);
     }
     await donation.save();
     const populated = await Donation.findById(donation._id)

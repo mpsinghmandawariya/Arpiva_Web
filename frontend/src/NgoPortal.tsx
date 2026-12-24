@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { useAuth } from './AuthContext';
-import { ArpivaMark, AuthImage, DonationJourneyBar, LightboxModal, NotificationBell, ProductVisual, StatusBadge } from './components';
+import { AboutUsView, ArpivaMark, AuthImage, DonationJourneyBar, LightboxModal, NotificationBell, ProductVisual, StatusBadge } from './components';
+import { detectBrowserGps, haversineKm, lookupPlaceCoordinates, parseLatLng } from './geo';
 
 const ALL_CATEGORIES = [
   'Clothes', 'Food', 'Books', 'Stationery', 'Toys',
@@ -10,7 +11,7 @@ const ALL_CATEGORIES = [
 
 export function NgoPortal() {
   const { user, logout } = useAuth();
-  const [tab, setTab] = useState<'dashboard' | 'marketplace' | 'relief' | 'donations' | 'pickups' | 'requirements' | 'pickers' | 'money' | 'profile'>('dashboard');
+  const [tab, setTab] = useState<'dashboard' | 'marketplace' | 'relief' | 'donations' | 'pickups' | 'requirements' | 'pickers' | 'money' | 'profile' | 'about'>('dashboard');
   const [ngo, setNgo] = useState<any>(null);
   const [stats, setStats] = useState<any>(null);
   const [donations, setDonations] = useState<any[]>([]);
@@ -20,10 +21,19 @@ export function NgoPortal() {
   const [mktProducts, setMktProducts] = useState<any[]>([]);
   const [mktOrders, setMktOrders] = useState<any[]>([]);
   const [ngoIncidents, setNgoIncidents] = useState<any[]>([]);
+  const [liveIncidents, setLiveIncidents] = useState<any[]>([]);
+  const [streamConnected, setStreamConnected] = useState(false);
+  const [respondTarget, setRespondTarget] = useState<any>(null);
+  const [respStatus, setRespStatus] = useState<'RESPONDING' | 'RELIEF_DISPATCHED' | 'ON_SITE' | 'RESOLVED'>('RESPONDING');
+  const [respMsg, setRespMsg] = useState('');
+  const [respLat, setRespLat] = useState('');
+  const [respLng, setRespLng] = useState('');
   const [incTitle, setIncTitle] = useState('');
   const [incType, setIncType] = useState('FLOOD');
   const [incUrgency, setIncUrgency] = useState('CRITICAL');
   const [incLoc, setIncLoc] = useState('');
+  const [incLat, setIncLat] = useState('');
+  const [incLng, setIncLng] = useState('');
   const [incFamilies, setIncFamilies] = useState(5);
   const [incGoal, setIncGoal] = useState(50000);
   const [incBeneficiary, setIncBeneficiary] = useState('');
@@ -53,6 +63,9 @@ export function NgoPortal() {
   const [contactPhone, setContactPhone] = useState('');
   const [website, setWebsite] = useState('');
   const [desc, setDesc] = useState('');
+  const [ngoLat, setNgoLat] = useState('');
+  const [ngoLng, setNgoLng] = useState('');
+  const [locBusy, setLocBusy] = useState(false);
   const [acceptedCats, setAcceptedCats] = useState<string[]>(['Clothes', 'Books']);
   const [docType, setDocType] = useState('REGISTRATION_CERTIFICATE');
 
@@ -127,9 +140,11 @@ export function NgoPortal() {
         setContactPhone(me.data.contactPhone || '');
         setWebsite(me.data.website || '');
         setDesc(me.data.description || '');
+        setNgoLat(me.data.latitude != null ? String(me.data.latitude) : '');
+        setNgoLng(me.data.longitude != null ? String(me.data.longitude) : '');
         setAcceptedCats(me.data.acceptedCategories || []);
       }
-      const [s, d, r, p, m, prods, mo, incs] = await Promise.all([
+      const [s, d, r, p, m, prods, mo, incs, pubIncs] = await Promise.all([
         api.get('/ngos/me/dashboard'),
         api.get('/ngos/me/donations'),
         api.get('/ngos/requirements'),
@@ -138,6 +153,7 @@ export function NgoPortal() {
         api.get('/products').catch(() => ({ data: [] })),
         api.get('/ngos/me/marketplace-orders').catch(() => ({ data: [] })),
         api.get('/ngos/me/incidents').catch(() => ({ data: [] })),
+        api.get('/incidents').catch(() => ({ data: [] })),
       ]);
       setStats(s.data);
       setDonations(d.data || []);
@@ -147,6 +163,7 @@ export function NgoPortal() {
       setMktProducts(prods.data || []);
       setMktOrders(mo.data || []);
       setNgoIncidents(incs.data || []);
+      setLiveIncidents(pubIncs.data || []);
     } catch {
       setNgo(null);
     }
@@ -154,10 +171,69 @@ export function NgoPortal() {
 
   useEffect(() => {
     load();
+    const es = new EventSource('/api/v1/incidents/stream');
+    es.addEventListener('connected', () => setStreamConnected(true));
+    const refreshOnEvent = (label?: string) => {
+      if (label) showToast(label);
+      api.get('/incidents').then((r) => setLiveIncidents(r.data || [])).catch(() => {});
+      api.get('/ngos/me/incidents').then((r) => setNgoIncidents(r.data || [])).catch(() => {});
+    };
+    es.addEventListener('incident_created', () => refreshOnEvent('🚨 New live emergency incident opened!'));
+    es.addEventListener('incident_verified', () => refreshOnEvent());
+    es.addEventListener('incident_response', () => refreshOnEvent('🚑 Live incident response update received.'));
+    es.addEventListener('incident_donation', () => refreshOnEvent());
+    es.onerror = () => setStreamConnected(false);
+    return () => es.close();
   }, []);
+
+  const detectNgoGps = async () => {
+    setLocBusy(true);
+    try {
+      const gps = await detectBrowserGps();
+      setNgoLat(String(gps.latitude));
+      setNgoLng(String(gps.longitude));
+      if (gps.city && !city.trim()) setCity(gps.city);
+      if (gps.state && !stateName.trim()) setStateName(gps.state);
+      if (gps.pincode && !pincode.trim()) setPincode(gps.pincode);
+      if ((gps.city || gps.state) && !location.trim()) {
+        setLocation([gps.city, gps.state].filter(Boolean).join(', '));
+      }
+      showToast(`Detected NGO coordinates (${gps.latitude}, ${gps.longitude}).`);
+    } catch (err: any) {
+      showToast(err?.message || 'Could not detect GPS coordinates.', true);
+    } finally {
+      setLocBusy(false);
+    }
+  };
+
+  const lookupNgoCoords = async () => {
+    const q = [addressText, city, location, stateName, pincode].filter((x) => x.trim()).join(', ');
+    if (!q) {
+      showToast('Enter City, Location, or Pincode first to look up coordinates.', true);
+      return;
+    }
+    setLocBusy(true);
+    try {
+      const found = await lookupPlaceCoordinates(q);
+      if (!found) {
+        showToast('Could not match coordinates for that address. Try a major city name or enter Lat/Lng.', true);
+        return;
+      }
+      setNgoLat(String(found.latitude));
+      setNgoLng(String(found.longitude));
+      showToast(`Pinned location for ${found.label} (${found.latitude}, ${found.longitude}).`);
+    } finally {
+      setLocBusy(false);
+    }
+  };
 
   const registerNgo = async (e: React.FormEvent) => {
     e.preventDefault();
+    const coords = parseLatLng(ngoLat, ngoLng);
+    if (!coords) {
+      showToast('Please set your NGO latitude and longitude (use GPS or Find from City/Address) so donors within 50 km can find you.', true);
+      return;
+    }
     try {
       await api.post('/ngos/register', {
         organizationName: orgName,
@@ -168,6 +244,8 @@ export function NgoPortal() {
         city,
         state: stateName,
         pincode,
+        latitude: coords.lat,
+        longitude: coords.lng,
         contactPerson,
         contactEmail,
         contactPhone,
@@ -185,6 +263,11 @@ export function NgoPortal() {
 
   const updateNgoProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const coords = parseLatLng(ngoLat, ngoLng);
+    if (!coords) {
+      showToast('Please provide valid NGO latitude and longitude coordinates.', true);
+      return;
+    }
     try {
       await api.patch('/ngos/me', {
         organizationName: orgName,
@@ -195,6 +278,8 @@ export function NgoPortal() {
         city,
         state: stateName,
         pincode,
+        latitude: coords.lat,
+        longitude: coords.lng,
         contactPerson,
         contactEmail,
         contactPhone,
@@ -202,7 +287,7 @@ export function NgoPortal() {
         description: desc,
         acceptedCategories: acceptedCats,
       });
-      showToast('NGO profile updated.');
+      showToast('NGO profile & service coordinates updated.');
       await load();
     } catch (err: any) {
       showToast(err?.response?.data?.message || 'Update failed.', true);
@@ -406,12 +491,18 @@ export function NgoPortal() {
 
   const launchNgoIncident = async (e: React.FormEvent) => {
     e.preventDefault();
+    const coords = parseLatLng(incLat, incLng);
+    if ((incLat.trim() || incLng.trim()) && !coords) {
+      showToast('Enter valid latitude and longitude coordinates.', true);
+      return;
+    }
     try {
       await api.post('/ngos/me/incidents', {
         title: incTitle,
         incidentType: incType,
         urgency: incUrgency,
         location: incLoc,
+        ...(coords ? { latitude: coords.lat, longitude: coords.lng } : {}),
         affectedFamiliesCount: Number(incFamilies),
         goalAmountInr: Number(incGoal),
         beneficiarySummary: incBeneficiary,
@@ -419,11 +510,34 @@ export function NgoPortal() {
         neededItemsSummary: incNeeds,
         photoUrl: incPhotoUrl || undefined,
       });
-      setIncTitle(''); setIncLoc(''); setIncBeneficiary(''); setIncStory(''); setIncNeeds(''); setIncPhotoUrl('');
-      showToast('Emergency Incident Relief Panel published to Donors!');
+      setIncTitle(''); setIncLoc(''); setIncLat(''); setIncLng(''); setIncBeneficiary(''); setIncStory(''); setIncNeeds(''); setIncPhotoUrl('');
+      showToast('Emergency Incident Relief Panel published & broadcasted live!');
       await load();
     } catch (err: any) {
       showToast(err?.response?.data?.message || 'Failed to launch relief appeal.', true);
+    }
+  };
+
+  const submitLiveResponse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!respondTarget) return;
+    const coords = parseLatLng(respLat, respLng);
+    if ((respLat.trim() || respLng.trim()) && !coords) {
+      showToast('Enter valid responder latitude/longitude.', true);
+      return;
+    }
+    try {
+      await api.post(`/incidents/${respondTarget.id || respondTarget._id}/respond`, {
+        status: respStatus,
+        message: respMsg,
+        ...(coords ? { latitude: coords.lat, longitude: coords.lng } : {}),
+      });
+      showToast(`Live response broadcasted (${respStatus})!`);
+      setRespondTarget(null);
+      setRespMsg('');
+      await load();
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Could not send live response.', true);
     }
   };
 
@@ -445,7 +559,9 @@ export function NgoPortal() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="sidebar-brand"><ArpivaMark /> ARPIVA • NGO</div>
+        <button type="button" className="sidebar-brand sidebar-brand-btn" title="Go to Dashboard" onClick={() => setTab('dashboard')}>
+          <ArpivaMark /> ARPIVA • NGO
+        </button>
         <button className={`nav-btn ${tab === 'dashboard' ? 'active' : ''}`} onClick={() => setTab('dashboard')}>Dashboard</button>
         <button className={`nav-btn ${tab === 'marketplace' ? 'active' : ''}`} onClick={() => setTab('marketplace')}>
           Marketplace {mktOrders.filter((o) => o.status !== 'RECEIVED_BY_NGO').length > 0 && <span className="nav-pill-count">{mktOrders.filter((o) => o.status !== 'RECEIVED_BY_NGO').length}</span>}
@@ -471,6 +587,9 @@ export function NgoPortal() {
         <button className={`nav-btn ${tab === 'profile' ? 'active' : ''}`} onClick={() => setTab('profile')}>
           Profile & Docs
         </button>
+        <button className={`nav-btn ${tab === 'about' ? 'active' : ''}`} onClick={() => setTab('about')}>
+          About Us
+        </button>
 
         <div style={{ marginTop: 'auto', paddingTop: 16 }}>
           <div style={{ fontSize: 13, opacity: 0.85, marginBottom: 8 }}>{user?.fullName}</div>
@@ -493,7 +612,9 @@ export function NgoPortal() {
         </header>
 
         <main className="main-area fade-in">
-          {!ngo ? (
+          {tab === 'about' ? (
+            <AboutUsView roleLabel="NGO" />
+          ) : !ngo ? (
             <form className="card" style={{ maxWidth: 680 }} onSubmit={registerNgo}>
               <h2 style={{ marginTop: 0 }}>Register Your NGO Organization</h2>
               <p style={{ color: 'var(--muted)', fontSize: 14 }}>
@@ -508,6 +629,28 @@ export function NgoPortal() {
                 <div><label className="label">Contact Phone</label><input className="input" value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} /></div>
               </div>
               <div style={{ marginBottom: 12 }}><label className="label">Full Address</label><input className="input" value={addressText} onChange={(e) => setAddressText(e.target.value)} /></div>
+              <div className="grid-3" style={{ marginBottom: 12 }}>
+                <div><label className="label">City</label><input className="input" value={city} onChange={(e) => setCity(e.target.value)} placeholder="Jaipur" /></div>
+                <div><label className="label">State</label><input className="input" value={stateName} onChange={(e) => setStateName(e.target.value)} placeholder="Rajasthan" /></div>
+                <div><label className="label">Pincode</label><input className="input" value={pincode} onChange={(e) => setPincode(e.target.value)} placeholder="302015" /></div>
+              </div>
+              <div style={{ background: '#f7f5ef', borderRadius: 12, padding: 12, marginBottom: 14 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                  <label className="label" style={{ marginBottom: 0 }}>NGO Service Location Coordinates (Required for 50 km Donor Radius) *</label>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={detectNgoGps} disabled={locBusy}>
+                      {locBusy ? 'Detecting...' : '📍 Detect My GPS'}
+                    </button>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={lookupNgoCoords} disabled={locBusy}>
+                      🔍 Find from City/Location
+                    </button>
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <div><label className="label">Latitude *</label><input className="input" value={ngoLat} onChange={(e) => setNgoLat(e.target.value)} required placeholder="26.9124" /></div>
+                  <div><label className="label">Longitude *</label><input className="input" value={ngoLng} onChange={(e) => setNgoLng(e.target.value)} required placeholder="75.7873" /></div>
+                </div>
+              </div>
               <div style={{ marginBottom: 16 }}><label className="label">Description & Mission</label><textarea className="input" rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} required /></div>
               <button className="btn btn-primary">Register Organization & Continue to Documents</button>
             </form>
@@ -518,6 +661,17 @@ export function NgoPortal() {
                   <strong>Verification Status: {ngo.verificationStatus}</strong>
                   <div style={{ fontSize: 13.5, marginTop: 4 }}>
                     {ngo.infoRequestReason || ngo.rejectionReason || 'Upload your registration documents in Profile & Docs so an Admin can verify your organization.'}
+                  </div>
+                </div>
+              )}
+
+              {(ngo.latitude == null || ngo.longitude == null) && (
+                <div className="card" style={{ marginBottom: 18, background: '#fee4e2', borderColor: 'var(--danger)' }}>
+                  <strong>Service Coordinates Required for 50 km Donor Matching</strong>
+                  <div style={{ fontSize: 13.5, marginTop: 4 }}>
+                    Donors within 50 km can only see NGOs with pinned coordinates. Open{' '}
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => setTab('profile')}>Profile & Docs</button>{' '}
+                    to pin your NGO location.
                   </div>
                 </div>
               )}
@@ -536,7 +690,10 @@ export function NgoPortal() {
                       <div>
                         <div style={{ fontSize: 12, opacity: 0.85, textTransform: 'uppercase', letterSpacing: 1 }}>NGO Workspace</div>
                         <h2 style={{ margin: '4px 0' }}>{ngo.organizationName}</h2>
-                        <div style={{ fontSize: 13, opacity: 0.9 }}>{ngo.location} • {(ngo.acceptedCategories || []).join(', ')}</div>
+                        <div style={{ fontSize: 13, opacity: 0.9 }}>
+                          {ngo.location} • {(ngo.acceptedCategories || []).join(', ')}
+                          {ngo.latitude != null && ngo.longitude != null && ` • 📍 ${ngo.latitude}, ${ngo.longitude} (50 km radius active)`}
+                        </div>
                       </div>
                     </div>
                     <StatusBadge status={ngo.verificationStatus} />
@@ -725,6 +882,42 @@ export function NgoPortal() {
                       <div><label className="label">Families Affected</label><input className="input" type="number" min={1} value={incFamilies} onChange={(e) => setIncFamilies(Number(e.target.value))} required /></div>
                       <div><label className="label">Goal (INR)</label><input className="input" type="number" min={500} value={incGoal} onChange={(e) => setIncGoal(Number(e.target.value))} required /></div>
                     </div>
+                    <div style={{ background: '#f7f5ef', borderRadius: 10, padding: 10, marginBottom: 10 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+                        <label className="label" style={{ marginBottom: 0 }}>Incident GPS Coordinates (For Live Nearby Alerts)</label>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={async () => {
+                              try {
+                                const gps = await detectBrowserGps();
+                                setIncLat(String(gps.latitude));
+                                setIncLng(String(gps.longitude));
+                                if (gps.city && !incLoc.trim()) setIncLoc([gps.city, gps.state].filter(Boolean).join(', '));
+                              } catch (err: any) { showToast(err?.message || 'GPS failed.', true); }
+                            }}
+                          >
+                            📍 Detect GPS
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={async () => {
+                              if (!incLoc.trim()) return;
+                              const f = await lookupPlaceCoordinates(incLoc);
+                              if (f) { setIncLat(String(f.latitude)); setIncLng(String(f.longitude)); }
+                            }}
+                          >
+                            🔍 Find
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid-2">
+                        <input className="input" placeholder="Latitude (optional)" value={incLat} onChange={(e) => setIncLat(e.target.value)} />
+                        <input className="input" placeholder="Longitude (optional)" value={incLng} onChange={(e) => setIncLng(e.target.value)} />
+                      </div>
+                    </div>
                     <div style={{ marginBottom: 10 }}><label className="label">Beneficiary Summary</label><input className="input" value={incBeneficiary} onChange={(e) => setIncBeneficiary(e.target.value)} required /></div>
                     <div style={{ marginBottom: 10 }}><label className="label">Urgent Supplies Summary</label><input className="input" value={incNeeds} onChange={(e) => setIncNeeds(e.target.value)} placeholder="Blankets, rations, medical kits" /></div>
                     <div style={{ marginBottom: 10 }}><label className="label">Story & Impact Plan</label><textarea className="input" rows={3} value={incStory} onChange={(e) => setIncStory(e.target.value)} required /></div>
@@ -746,21 +939,57 @@ export function NgoPortal() {
                   </form>
 
                   <div className="card">
-                    <h2 style={{ marginTop: 0 }}>My NGO Relief Panels ({ngoIncidents.length})</h2>
-                    {ngoIncidents.length === 0 ? (
-                      <p style={{ color: 'var(--muted)' }}>No relief panels published yet.</p>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                      <h2 style={{ margin: 0 }}>Live Incidents & Real-Time Response ({liveIncidents.length})</h2>
+                      <span className={`badge ${streamConnected ? 'badge-success' : 'badge-neutral'}`}>
+                        {streamConnected ? '🟢 LIVE STREAM' : 'CONNECTING'}
+                      </span>
+                    </div>
+                    {liveIncidents.length === 0 && ngoIncidents.length === 0 ? (
+                      <p style={{ color: 'var(--muted)' }}>No active live relief panels yet.</p>
                     ) : (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                        {ngoIncidents.map((inc) => (
-                          <div key={inc._id} className="incident-card" style={{ padding: 14 }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                              <strong>{inc.title}</strong>
-                              <StatusBadge status={inc.verificationStatus} />
+                        {liveIncidents.map((inc) => {
+                          const dist =
+                            ngo.latitude != null && ngo.longitude != null && inc.latitude != null && inc.longitude != null
+                              ? haversineKm(ngo.latitude, ngo.longitude, inc.latitude, inc.longitude)
+                              : null;
+                          return (
+                            <div key={inc._id || inc.id} className="incident-card" style={{ padding: 14 }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <strong>{inc.title}</strong>
+                                <div style={{ display: 'flex', gap: 6 }}>
+                                  {dist != null && <span className="badge badge-info">📏 {dist} km away</span>}
+                                  <StatusBadge status={inc.responseStatus || inc.verificationStatus} />
+                                </div>
+                              </div>
+                              <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                                {inc.location} • {inc.incidentType} • <strong>₹{inc.raisedAmountInr}</strong> / ₹{inc.goalAmountInr}
+                              </div>
+                              {(inc.liveResponses || [])[0] && (
+                                <div style={{ fontSize: 12, background: '#f7f5ef', padding: '6px 8px', borderRadius: 8 }}>
+                                  <strong>Latest ({inc.liveResponses[0].status}):</strong> {inc.liveResponses[0].message}
+                                </div>
+                              )}
+                              <div style={{ marginTop: 6 }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-sm"
+                                  disabled={!ngo.isVerified}
+                                  onClick={() => {
+                                    setRespondTarget(inc);
+                                    setRespStatus('RESPONDING');
+                                    setRespMsg('');
+                                    setRespLat(ngo.latitude != null ? String(ngo.latitude) : '');
+                                    setRespLng(ngo.longitude != null ? String(ngo.longitude) : '');
+                                  }}
+                                >
+                                  🚑 Dispatch Real-Time Response
+                                </button>
+                              </div>
                             </div>
-                            <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{inc.location} • {inc.incidentType}</div>
-                            <div style={{ fontSize: 13 }}><strong>₹{inc.raisedAmountInr}</strong> / ₹{inc.goalAmountInr} ({inc.supportersCount} donors)</div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1075,6 +1304,28 @@ export function NgoPortal() {
                       <div><label className="label">Contact Phone</label><input className="input" value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} /></div>
                     </div>
                     <div style={{ marginBottom: 10 }}><label className="label">Address</label><input className="input" value={addressText} onChange={(e) => setAddressText(e.target.value)} /></div>
+                    <div className="grid-3" style={{ marginBottom: 10 }}>
+                      <div><label className="label">City</label><input className="input" value={city} onChange={(e) => setCity(e.target.value)} /></div>
+                      <div><label className="label">State</label><input className="input" value={stateName} onChange={(e) => setStateName(e.target.value)} /></div>
+                      <div><label className="label">Pincode</label><input className="input" value={pincode} onChange={(e) => setPincode(e.target.value)} /></div>
+                    </div>
+                    <div style={{ background: '#f7f5ef', borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                        <label className="label" style={{ marginBottom: 0 }}>Service Coordinates (50 km Donor Matching) *</label>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <button type="button" className="btn btn-outline btn-sm" onClick={detectNgoGps} disabled={locBusy}>
+                            {locBusy ? 'Detecting...' : '📍 Detect My GPS'}
+                          </button>
+                          <button type="button" className="btn btn-outline btn-sm" onClick={lookupNgoCoords} disabled={locBusy}>
+                            🔍 Find from City/Location
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid-2">
+                        <div><label className="label">Latitude *</label><input className="input" value={ngoLat} onChange={(e) => setNgoLat(e.target.value)} required /></div>
+                        <div><label className="label">Longitude *</label><input className="input" value={ngoLng} onChange={(e) => setNgoLng(e.target.value)} required /></div>
+                      </div>
+                    </div>
                     <div style={{ marginBottom: 12 }}><label className="label">Description</label><textarea className="input" rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} required /></div>
                     <div style={{ marginBottom: 14 }}>
                       <label className="label">Accepted Categories</label>
@@ -1265,6 +1516,54 @@ export function NgoPortal() {
                 <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                   <button type="button" className="btn btn-outline" onClick={closeDistModal}>Cancel</button>
                   <button className="btn btn-primary" disabled={uploading}>Save Distribution</button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {respondTarget && (
+            <div className="modal-backdrop" onClick={() => setRespondTarget(null)}>
+              <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={submitLiveResponse}>
+                <h3 style={{ marginTop: 0 }}>Dispatch Real-Time Emergency Response</h3>
+                <p style={{ fontSize: 13, color: 'var(--muted)' }}>{respondTarget.title} ({respondTarget.location})</p>
+                <div style={{ marginBottom: 10 }}>
+                  <label className="label">Response Stage</label>
+                  <select className="input" value={respStatus} onChange={(e) => setRespStatus(e.target.value as any)}>
+                    <option value="RESPONDING">RESPONDING (Team Mobilizing)</option>
+                    <option value="RELIEF_DISPATCHED">RELIEF_DISPATCHED (Supplies En Route)</option>
+                    <option value="ON_SITE">ON_SITE (Responders At Scene)</option>
+                    <option value="RESOLVED">RESOLVED (Situation Stabilized)</option>
+                  </select>
+                </div>
+                <div style={{ marginBottom: 10 }}>
+                  <label className="label">Real-Time Update Message</label>
+                  <textarea className="input" rows={3} value={respMsg} onChange={(e) => setRespMsg(e.target.value)} required placeholder="e.g. 2 rescue vans dispatched with 100 blankets & water packs" />
+                </div>
+                <div style={{ marginBottom: 14 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <label className="label" style={{ marginBottom: 0 }}>Responder GPS Coordinates</label>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={async () => {
+                        try {
+                          const gps = await detectBrowserGps();
+                          setRespLat(String(gps.latitude));
+                          setRespLng(String(gps.longitude));
+                        } catch (err: any) { showToast(err?.message || 'GPS failed.', true); }
+                      }}
+                    >
+                      📍 Stamp Live GPS
+                    </button>
+                  </div>
+                  <div className="grid-2">
+                    <input className="input" placeholder="Lat" value={respLat} onChange={(e) => setRespLat(e.target.value)} />
+                    <input className="input" placeholder="Lng" value={respLng} onChange={(e) => setRespLng(e.target.value)} />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                  <button type="button" className="btn btn-outline" onClick={() => setRespondTarget(null)}>Cancel</button>
+                  <button className="btn btn-danger">Broadcast Live Response</button>
                 </div>
               </form>
             </div>

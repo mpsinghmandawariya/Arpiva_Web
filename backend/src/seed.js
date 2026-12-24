@@ -1,5 +1,7 @@
 import argon2 from 'argon2';
 import mongoose from 'mongoose';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { connectDb } from './config/db.js';
 import { IncidentCampaign } from './models/Incident.js';
 import { Product } from './models/Marketplace.js';
@@ -7,8 +9,8 @@ import { Category, SystemSetting } from './models/Misc.js';
 import { Ngo } from './models/Ngo.js';
 import { User } from './models/User.js';
 
-async function seed() {
-  await connectDb();
+export async function runSeed({ disconnect = true, uriOverride = undefined } = {}) {
+  await connectDb(uriOverride);
 
   const categories = [
     { categoryName: 'Clothes', description: 'Clean wearable garments and seasonal wear' },
@@ -253,6 +255,11 @@ async function seed() {
         description: 'Supports school-going children in rural communities with notebooks, textbooks, and uniforms.',
         location: 'Jaipur, Rajasthan',
         addressText: '42 Vidya Marg, Bapu Nagar, Jaipur 302015',
+        city: 'Jaipur',
+        state: 'Rajasthan',
+        pincode: '302015',
+        latitude: 26.8764,
+        longitude: 75.8065,
         acceptedCategories: ['Books', 'Stationery', 'Educational materials', 'Clothes'],
         verificationStatus: 'VERIFIED',
         verifiedAt: new Date(),
@@ -319,6 +326,11 @@ async function seed() {
         description: 'Collects non-perishable food staples and household essentials for elderly care homes.',
         location: 'Udaipur, Rajasthan',
         addressText: '18 Lake View Road, Udaipur 313001',
+        city: 'Udaipur',
+        state: 'Rajasthan',
+        pincode: '313001',
+        latitude: 24.5854,
+        longitude: 73.7125,
         acceptedCategories: ['Food', 'Daily-use essentials', 'Household items'],
         verificationStatus: 'VERIFIED',
         verifiedAt: new Date(),
@@ -385,6 +397,11 @@ async function seed() {
         description: 'Feeds and treats stray dogs, cows, and urban birds with millet feeders, water bowls, and shelter rescue.',
         location: 'Jaipur, Rajasthan',
         addressText: '9 Jeev Marg, Mansarovar, Jaipur 302020',
+        city: 'Jaipur',
+        state: 'Rajasthan',
+        pincode: '302020',
+        latitude: 26.8490,
+        longitude: 75.7712,
         acceptedCategories: ['Animals & Birds', 'Food', 'Daily-use essentials'],
         verificationStatus: 'VERIFIED',
         verifiedAt: new Date(),
@@ -438,11 +455,59 @@ async function seed() {
 
   const incidentSeeds = [
     {
+      campaignCode: 'INC-SEED-JPR-FLOOD',
+      title: 'Jaipur Low-Lying Slum Flash Flood & Ration Aid',
+      incidentType: 'FLOOD',
+      urgency: 'CRITICAL',
+      location: 'Amanishah Nallah & Sodala Settlements, Jaipur',
+      latitude: 26.9012,
+      longitude: 75.7745,
+      responseStatus: 'RESPONDING',
+      liveResponses: [
+        {
+          responderId: sevaUser._id,
+          responderName: 'Seva Vidya Foundation',
+          responderRole: 'NGO',
+          status: 'RESPONDING',
+          message: 'Emergency volunteer team mobilized near Sodala with dry rations & tarpaulins.',
+          latitude: 26.9012,
+          longitude: 75.7745,
+        },
+      ],
+      incidentDate: new Date(Date.now() - 6 * 3600000),
+      affectedFamiliesCount: 18,
+      beneficiarySummary: '18 flooded slum families needing dry rations, drinking water & blankets',
+      story:
+        'Sudden drain overflow flooded 18 roadside homes in Jaipur, soaking mattresses and grain supplies. Partner responders are distributing hot meals, tarpaulins, and solar lanterns.',
+      neededItemsSummary: 'Dry Ration Boxes, Woolen Blankets, Mosquito Nets',
+      goalAmountInr: 85000,
+      raisedAmountInr: 21500,
+      supportersCount: 16,
+      managingNgoId: sevaNgo._id,
+      createdBy: sevaUser._id,
+      verificationStatus: 'VERIFIED',
+      isActive: true,
+    },
+    {
       campaignCode: 'INC-SEED-FLOOD',
       title: 'Flooded Homes Emergency Shelter & Ration Aid',
       incidentType: 'FLOOD',
       urgency: 'CRITICAL',
       location: 'Barpeta & Riverside Settlements, Assam',
+      latitude: 26.3229,
+      longitude: 91.0063,
+      responseStatus: 'RELIEF_DISPATCHED',
+      liveResponses: [
+        {
+          responderId: ashaUser._id,
+          responderName: 'Asha Annapurna Trust',
+          responderRole: 'NGO',
+          status: 'RELIEF_DISPATCHED',
+          message: 'Boat ration supply batch dispatched toward riverside camps.',
+          latitude: 26.3229,
+          longitude: 91.0063,
+        },
+      ],
       incidentDate: new Date(Date.now() - 2 * 86400000),
       affectedFamiliesCount: 24,
       beneficiarySummary: '24 displaced families whose homes were submerged in sudden flash floods',
@@ -463,6 +528,20 @@ async function seed() {
       incidentType: 'TRAIN_ACCIDENT',
       urgency: 'CRITICAL',
       location: 'Odisha–Bengal Rail Corridor Relief Desk',
+      latitude: 21.4942,
+      longitude: 86.9317,
+      responseStatus: 'ON_SITE',
+      liveResponses: [
+        {
+          responderId: sevaUser._id,
+          responderName: 'Seva Vidya Foundation',
+          responderRole: 'NGO',
+          status: 'ON_SITE',
+          message: 'Volunteer family-assistance desk operating outside hospital trauma ward.',
+          latitude: 21.4942,
+          longitude: 86.9317,
+        },
+      ],
       incidentDate: new Date(Date.now() - 3 * 86400000),
       affectedFamiliesCount: 14,
       beneficiarySummary: '14 families who lost primary breadwinners or sustained severe trauma in the rail accident',
@@ -483,6 +562,20 @@ async function seed() {
       incidentType: 'FIRE',
       urgency: 'HIGH',
       location: 'Sanganer Industrial Colony, Jaipur',
+      latitude: 26.8205,
+      longitude: 75.7945,
+      responseStatus: 'RESPONDING',
+      liveResponses: [
+        {
+          responderId: sevaUser._id,
+          responderName: 'Seva Vidya Foundation',
+          responderRole: 'NGO',
+          status: 'RESPONDING',
+          message: 'Initial kitchen utensil sets and clothing kits allocated for 9 affected homes.',
+          latitude: 26.8205,
+          longitude: 75.7945,
+        },
+      ],
       incidentDate: new Date(Date.now() - 5 * 86400000),
       affectedFamiliesCount: 9,
       beneficiarySummary: '9 daily-wage families who lost clothes, utensils, and shelter in an electrical fire',
@@ -503,6 +596,20 @@ async function seed() {
       incidentType: 'ANIMAL_WELFARE',
       urgency: 'HIGH',
       location: 'Jaipur & Pushkar Wildlife + Street Care',
+      latitude: 26.8490,
+      longitude: 75.7712,
+      responseStatus: 'ON_SITE',
+      liveResponses: [
+        {
+          responderId: karunaUser._id,
+          responderName: 'Karuna Jeev Daya Sanctuary',
+          responderRole: 'NGO',
+          status: 'ON_SITE',
+          message: 'Daily grain & water bowl rounds active across Mansarovar and Tonk Road.',
+          latitude: 26.8490,
+          longitude: 75.7712,
+        },
+      ],
       incidentDate: new Date(Date.now() - 86400000),
       affectedFamiliesCount: 120,
       beneficiarySummary: 'Daily meals, rooftop bird feeders, and medical rescue for 120+ stray animals & birds',
@@ -514,6 +621,72 @@ async function seed() {
       supportersCount: 22,
       managingNgoId: karunaNgo._id,
       createdBy: karunaUser._id,
+      verificationStatus: 'VERIFIED',
+      isActive: true,
+    },
+    {
+      campaignCode: 'INC-SEED-MED',
+      title: 'Highway Multi-Vehicle Trauma & Family Medical Fund',
+      incidentType: 'MEDICAL_TRAGEDY',
+      urgency: 'CRITICAL',
+      location: 'SMS Hospital Trauma Corridor, Jaipur',
+      latitude: 26.9068,
+      longitude: 75.8147,
+      responseStatus: 'ON_SITE',
+      liveResponses: [
+        {
+          responderId: ashaUser._id,
+          responderName: 'Asha Annapurna Trust',
+          responderRole: 'NGO',
+          status: 'ON_SITE',
+          message: 'Social worker supporting 7 injured families at trauma ward desk.',
+          latitude: 26.9068,
+          longitude: 75.8147,
+        },
+      ],
+      incidentDate: new Date(Date.now() - 12 * 3600000),
+      affectedFamiliesCount: 7,
+      beneficiarySummary: '7 injured commuters & daily-wage families needing emergency ICU pharmacy aid',
+      story: 'Supports trauma medicines, blood-bank transport, and hospital meal kits for attendants.',
+      neededItemsSummary: 'Emergency Medical Aid, Attendant Meal Kits, Hygiene Packs',
+      goalAmountInr: 150000,
+      raisedAmountInr: 46500,
+      supportersCount: 24,
+      managingNgoId: ashaNgo._id,
+      createdBy: ashaUser._id,
+      verificationStatus: 'VERIFIED',
+      isActive: true,
+    },
+    {
+      campaignCode: 'INC-SEED-LANDSLIDE',
+      title: 'Mountain Landslide Displaced Families Shelter & Kitchen Relief',
+      incidentType: 'NATURAL_DISASTER',
+      urgency: 'CRITICAL',
+      location: 'Wayanad & Hill Settlement Relief Camps, Kerala',
+      latitude: 11.6854,
+      longitude: 76.1320,
+      responseStatus: 'RELIEF_DISPATCHED',
+      liveResponses: [
+        {
+          responderId: sevaUser._id,
+          responderName: 'Seva Vidya Foundation',
+          responderRole: 'NGO',
+          status: 'RELIEF_DISPATCHED',
+          message: '32 family ration boxes & solar torches dispatched to hill relief camps.',
+          latitude: 11.6854,
+          longitude: 76.1320,
+        },
+      ],
+      incidentDate: new Date(Date.now() - 2 * 86400000),
+      affectedFamiliesCount: 32,
+      beneficiarySummary: '32 landslide-displaced hill families currently housed in relief camps',
+      story: 'Continuous hillside rain triggered mudslides cutting off access for 32 homes needing dry grains, blankets, and solar lamps.',
+      neededItemsSummary: 'Woolen Blankets, Dry Ration Boxes, Solar Study Lamps',
+      goalAmountInr: 300000,
+      raisedAmountInr: 118000,
+      supportersCount: 52,
+      managingNgoId: sevaNgo._id,
+      createdBy: sevaUser._id,
       verificationStatus: 'VERIFIED',
       isActive: true,
     },
@@ -558,10 +731,14 @@ async function seed() {
   }
 
   console.log('ARPIVA MongoDB seed completed.');
-  await mongoose.disconnect();
+  if (disconnect) {
+    await mongoose.disconnect();
+  }
 }
 
-seed().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  runSeed().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

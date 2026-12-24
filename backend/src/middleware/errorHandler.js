@@ -17,6 +17,13 @@ export function errorHandler(err, _req, res, _next) {
       message: err.issues?.[0]?.message ?? 'Validation failed.',
     });
   }
+  if (err?.name === 'MulterError') {
+    const msg =
+      err.code === 'LIMIT_FILE_SIZE'
+        ? 'Uploaded file exceeds the maximum allowed size (5 MB).'
+        : err.message || 'File upload failed.';
+    return res.status(400).json({ statusCode: 400, message: msg });
+  }
   const status = err?.statusCode || err?.status || 500;
   return res.status(status).json({
     statusCode: status,

@@ -1,18 +1,41 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from './api';
 import { useAuth, UserRole } from './AuthContext';
-import { ArpivaMark } from './components';
+import { AboutUsView, ArpivaMark } from './components';
+import { detectBrowserGps, lookupPlaceCoordinates, parseLatLng } from './geo';
 
 function AuthHeroPanel({ title, subtitle }: { title: string; subtitle: string }) {
+  const [aboutOpen, setAboutOpen] = useState(false);
+
+  useEffect(() => {
+    if (!aboutOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAboutOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [aboutOpen]);
+
   return (
     <div className="auth-hero">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 22, fontWeight: 800, letterSpacing: 1 }}>
-        <ArpivaMark size={38} /> ARPIVA
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 22, fontWeight: 800, letterSpacing: 1 }}>
+          <ArpivaMark size={38} /> ARPIVA
+        </div>
+        <button
+          type="button"
+          className="btn btn-accent btn-sm"
+          aria-expanded={aboutOpen}
+          aria-label="Open About ARPIVA and Founder Mahipal Singh Deora details"
+          onClick={() => setAboutOpen(true)}
+        >
+          About ARPIVA
+        </button>
       </div>
       <div>
         <span className="badge" style={{ background: 'rgba(233,185,110,0.2)', color: '#e9b96e', marginBottom: 14 }}>
-          TRUSTED DONATION ECOSYSTEM
+          TRUSTED DONATION ECOSYSTEM • FOUNDER: MAHIPAL SINGH DEORA
         </span>
         <h1 style={{ fontSize: 40, lineHeight: 1.15, margin: '0 0 14px' }}>{title}</h1>
         <p style={{ opacity: 0.88, maxWidth: 470, lineHeight: 1.65, fontSize: 15 }}>{subtitle}</p>
@@ -33,13 +56,42 @@ function AuthHeroPanel({ title, subtitle }: { title: string; subtitle: string })
             <div style={{ fontSize: 12, opacity: 0.78, marginTop: 2 }}>Donate feed, water bowls & rescue funds</div>
           </div>
           <div className="auth-showcase-card">
-            <div style={{ fontSize: 18, marginBottom: 4 }}>📸</div>
-            <strong style={{ fontSize: 13 }}>Proof-Verified Pickups</strong>
-            <div style={{ fontSize: 12, opacity: 0.78, marginTop: 2 }}>Photo evidence from pickup to NGO receipt</div>
+            <div style={{ fontSize: 18, marginBottom: 4 }}>📍</div>
+            <strong style={{ fontSize: 13 }}>50 km Proof-Verified Pickups</strong>
+            <div style={{ fontSize: 12, opacity: 0.78, marginTop: 2 }}>GPS matching & photo proof to NGO receipt</div>
           </div>
         </div>
+        <div className="auth-showcase-card" style={{ marginTop: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 800, color: '#e9b96e', letterSpacing: 0.8 }}>ABOUT US • FOUNDED BY</div>
+            <strong style={{ fontSize: 15 }}>Mahipal Singh Deora</strong>
+            <div style={{ fontSize: 12, opacity: 0.82 }}>Building transparent community giving, real-time relief & animal care.</div>
+          </div>
+          <button type="button" className="btn btn-outline btn-sm" style={{ color: '#fff', borderColor: 'rgba(255,255,255,0.45)' }} onClick={() => setAboutOpen(true)}>
+            Read More →
+          </button>
+        </div>
       </div>
-      <div style={{ fontSize: 12.5, opacity: 0.7 }}>ARPIVA • MongoDB • Express • React • Node.js</div>
+      <div style={{ fontSize: 12.5, opacity: 0.75 }}>ARPIVA • Founded by Mahipal Singh Deora • MongoDB • Express • React • Node.js</div>
+
+      {aboutOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="About ARPIVA"
+          style={{ color: 'var(--text)' }}
+          onClick={() => setAboutOpen(false)}
+        >
+          <div className="modal-card" style={{ maxWidth: 860 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <h2 style={{ margin: 0, color: 'var(--primary)' }}>About ARPIVA</h2>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => setAboutOpen(false)}>Close</button>
+            </div>
+            <AboutUsView roleLabel="Platform Overview" />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -122,8 +174,47 @@ export function RegisterPage() {
   const [confirmPwd, setConfirmPwd] = useState('');
   const [showPwd, setShowPwd] = useState(false);
   const [role, setRole] = useState<UserRole>('DONOR');
+  const [city, setCity] = useState('');
+  const [latStr, setLatStr] = useState('');
+  const [lngStr, setLngStr] = useState('');
+  const [locBusy, setLocBusy] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const detectRegGps = async () => {
+    setError('');
+    setLocBusy(true);
+    try {
+      const gps = await detectBrowserGps();
+      setLatStr(String(gps.latitude));
+      setLngStr(String(gps.longitude));
+      if (gps.city && !city.trim()) setCity(gps.city);
+    } catch (err: any) {
+      setError(err?.message || 'Could not detect GPS location.');
+    } finally {
+      setLocBusy(false);
+    }
+  };
+
+  const lookupRegCity = async () => {
+    setError('');
+    if (!city.trim()) {
+      setError('Enter your city or pincode first to find coordinates.');
+      return;
+    }
+    setLocBusy(true);
+    try {
+      const found = await lookupPlaceCoordinates(city);
+      if (!found) {
+        setError('Could not find coordinates for that city. Try another city name or enter lat/lng.');
+      } else {
+        setLatStr(String(found.latitude));
+        setLngStr(String(found.longitude));
+      }
+    } finally {
+      setLocBusy(false);
+    }
+  };
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -132,9 +223,22 @@ export function RegisterPage() {
       setError('Passwords do not match.');
       return;
     }
+    const coords = parseLatLng(latStr, lngStr);
+    if ((latStr.trim() || lngStr.trim()) && !coords) {
+      setError('Enter valid latitude (-90 to 90) and longitude (-180 to 180) coordinates.');
+      return;
+    }
     setBusy(true);
     try {
-      await register({ fullName, email, mobile, password, role });
+      await register({
+        fullName,
+        email,
+        mobile,
+        password,
+        role,
+        city: city.trim() || undefined,
+        ...(coords ? { latitude: coords.lat, longitude: coords.lng } : {}),
+      });
     } catch (err: any) {
       setError(err?.response?.data?.message || 'Registration failed.');
     } finally {
@@ -173,6 +277,39 @@ export function RegisterPage() {
               <option value="NGO">NGO — Receive & distribute donations</option>
               <option value="PICKER">Picker — Collect & deliver donations</option>
             </select>
+          </div>
+          <div style={{ background: '#f7f5ef', borderRadius: 12, padding: 12, marginBottom: 14 }}>
+            <label className="label" style={{ marginBottom: 6 }}>Your Location (Used to show NGOs within 50 km)</label>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+              <input
+                className="input"
+                placeholder="City / Pincode (e.g. Jaipur 302015)"
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+              />
+              <button type="button" className="btn btn-outline btn-sm" onClick={lookupRegCity} disabled={locBusy}>
+                Find
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-outline btn-sm" onClick={detectRegGps} disabled={locBusy}>
+                {locBusy ? 'Detecting...' : '📍 Use My GPS'}
+              </button>
+              <input
+                className="input"
+                style={{ flex: 1, minWidth: 100 }}
+                placeholder="Lat"
+                value={latStr}
+                onChange={(e) => setLatStr(e.target.value)}
+              />
+              <input
+                className="input"
+                style={{ flex: 1, minWidth: 100 }}
+                placeholder="Lng"
+                value={lngStr}
+                onChange={(e) => setLngStr(e.target.value)}
+              />
+            </div>
           </div>
           <div style={{ marginBottom: 12 }}>
             <label className="label">Password</label>

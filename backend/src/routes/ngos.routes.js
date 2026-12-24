@@ -9,6 +9,7 @@ import { Ngo } from '../models/Ngo.js';
 import { Picker } from '../models/Picker.js';
 import { User } from '../models/User.js';
 import { serializeDonation } from '../utils/serializeDonation.js';
+import { parseLatLngPair } from '../utils/geo.js';
 import { MAX_UPLOAD_SIZE_BYTES, resolveStoragePath, saveValidatedFile } from '../utils/storage.js';
 
 const router = Router();
@@ -44,6 +45,8 @@ router.post('/register', async (req, res, next) => {
       city,
       state,
       pincode,
+      latitude,
+      longitude,
       contactPerson,
       contactEmail,
       contactPhone,
@@ -52,6 +55,13 @@ router.post('/register', async (req, res, next) => {
     } = req.body ?? {};
     if (!organizationName || !description || !location) {
       return res.status(400).json({ statusCode: 400, message: 'organizationName, description, and location are required.' });
+    }
+    const coords = parseLatLngPair(latitude, longitude);
+    if (!coords.valid) {
+      return res.status(400).json({
+        statusCode: 400,
+        message: 'NGO service latitude (-90 to 90) and longitude (-180 to 180) are required so donors within 50 km can find you.',
+      });
     }
     const ngo = await Ngo.create({
       userId: req.user.id,
@@ -64,6 +74,8 @@ router.post('/register', async (req, res, next) => {
       city: String(city ?? '').trim(),
       state: String(state ?? '').trim(),
       pincode: String(pincode ?? '').trim(),
+      latitude: coords.lat,
+      longitude: coords.lng,
       contactPerson: String(contactPerson ?? '').trim(),
       contactEmail: String(contactEmail ?? '').trim(),
       contactPhone: String(contactPhone ?? '').trim(),
@@ -97,6 +109,17 @@ router.patch('/me', async (req, res, next) => {
     ];
     for (const f of fields) {
       if (req.body?.[f] !== undefined) ngo[f] = req.body[f];
+    }
+    if (req.body?.latitude !== undefined || req.body?.longitude !== undefined) {
+      const coords = parseLatLngPair(req.body?.latitude, req.body?.longitude);
+      if (!coords.valid) {
+        return res.status(400).json({
+          statusCode: 400,
+          message: 'Both valid latitude (-90 to 90) and longitude (-180 to 180) are required.',
+        });
+      }
+      ngo.latitude = coords.lat;
+      ngo.longitude = coords.lng;
     }
     await ngo.save();
     return res.json(serializeNgo(ngo));

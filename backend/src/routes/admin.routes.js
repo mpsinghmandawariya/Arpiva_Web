@@ -116,14 +116,18 @@ router.patch('/users/:id/status', async (req, res, next) => {
     if (req.params.id === req.user.id && req.body?.active === false) {
       return res.status(403).json({ statusCode: 403, message: 'Cannot suspend your own admin account.' });
     }
+    const target = await User.findById(req.params.id);
+    if (!target) return res.status(404).json({ statusCode: 404, message: 'User not found.' });
     const active = Boolean(req.body?.active);
+    if (target.role === 'ADMIN' && !active) {
+      return res.status(403).json({ statusCode: 403, message: 'Administrator accounts cannot be suspended.' });
+    }
     const reason = String(req.body?.reason || '').trim() || 'Admin action';
     const user = await User.findByIdAndUpdate(
       req.params.id,
       { active, suspensionReason: active ? null : reason, suspendedAt: active ? null : new Date() },
       { new: true },
     ).select('-passwordHash');
-    if (!user) return res.status(404).json({ statusCode: 404, message: 'User not found.' });
     await AuditLog.create({
       actorId: req.user.id,
       actorRole: 'ADMIN',
@@ -180,6 +184,11 @@ router.post('/ngos/:id/verify', async (req, res, next) => {
     if (!['VERIFIED', 'REJECTED', 'MORE_INFO_REQUIRED'].includes(status)) {
       return res.status(400).json({ statusCode: 400, message: 'Status must be VERIFIED, REJECTED, or MORE_INFO_REQUIRED.' });
     }
+    const existingNgo = await Ngo.findById(req.params.id);
+    if (!existingNgo) return res.status(404).json({ statusCode: 404, message: 'NGO not found.' });
+    if (existingNgo.verificationStatus === 'VERIFIED' && status === 'VERIFIED') {
+      return res.status(400).json({ statusCode: 400, message: 'NGO is already approved.' });
+    }
     const reason = String(req.body?.reason || '').trim();
     const ngo = await Ngo.findByIdAndUpdate(
       req.params.id,
@@ -191,7 +200,6 @@ router.post('/ngos/:id/verify', async (req, res, next) => {
       },
       { new: true },
     );
-    if (!ngo) return res.status(404).json({ statusCode: 404, message: 'NGO not found.' });
     await Promise.all([
       AuditLog.create({
         actorId: req.user.id,
@@ -305,6 +313,11 @@ router.post('/pickers/:id/verify', async (req, res, next) => {
     if (!['VERIFIED', 'REJECTED', 'MORE_INFO_REQUIRED'].includes(status)) {
       return res.status(400).json({ statusCode: 400, message: 'Status must be VERIFIED, REJECTED, or MORE_INFO_REQUIRED.' });
     }
+    const existingPicker = await Picker.findById(req.params.id);
+    if (!existingPicker) return res.status(404).json({ statusCode: 404, message: 'Picker not found.' });
+    if (existingPicker.verificationStatus === 'VERIFIED' && status === 'VERIFIED') {
+      return res.status(400).json({ statusCode: 400, message: 'Picker is already approved.' });
+    }
     const reason = String(req.body?.reason || '').trim();
     const picker = await Picker.findByIdAndUpdate(
       req.params.id,
@@ -315,7 +328,6 @@ router.post('/pickers/:id/verify', async (req, res, next) => {
       },
       { new: true },
     );
-    if (!picker) return res.status(404).json({ statusCode: 404, message: 'Picker not found.' });
     await Promise.all([
       AuditLog.create({
         actorId: req.user.id,

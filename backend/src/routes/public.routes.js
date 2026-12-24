@@ -2,6 +2,7 @@ import { Router } from 'express';
 import mongoose from 'mongoose';
 import { Category, SystemSetting } from '../models/Misc.js';
 import { Ngo } from '../models/Ngo.js';
+import { MAX_DONATION_RADIUS_KM, haversineDistanceKm, parseLatLngPair } from '../utils/geo.js';
 import { escapeRegex } from '../utils/regex.js';
 import { resolveStoragePath } from '../utils/storage.js';
 
@@ -44,6 +45,16 @@ router.get('/ngos', async (req, res, next) => {
     const search = String(req.query.search || '').trim();
     const safeSearch = search ? escapeRegex(search) : '';
     const category = String(req.query.category || '').trim();
+    const latLng = parseLatLngPair(req.query.lat, req.query.lng);
+    if (latLng.provided && !latLng.valid) {
+      return res.status(400).json({
+        statusCode: 400,
+        message: 'Both valid lat (-90 to 90) and lng (-180 to 180) query parameters are required.',
+      });
+    }
+    const rawRadius = Number(req.query.radiusKm);
+    const radiusKm = Number.isFinite(rawRadius) && rawRadius > 0 ? Math.min(rawRadius, 500) : MAX_DONATION_RADIUS_KM;
+
     const filter = {
       isActive: true,
       ...(onlyVerified ? { verificationStatus: 'VERIFIED' } : {}),
@@ -54,24 +65,37 @@ router.get('/ngos', async (req, res, next) => {
               { organizationName: { $regex: safeSearch, $options: 'i' } },
               { description: { $regex: safeSearch, $options: 'i' } },
               { location: { $regex: safeSearch, $options: 'i' } },
+              { city: { $regex: safeSearch, $options: 'i' } },
             ],
           }
         : {}),
     };
     const ngos = await Ngo.find(filter).sort({ organizationName: 1 }).select('-documents');
-    return res.json(
-      ngos.map((n) => {
-        const obj = n.toObject();
-        const activeReqs = (obj.requirements || []).filter((r) => r.status === 'ACTIVE');
-        return {
-          ...obj,
-          id: n._id.toString(),
-          isVerified: n.verificationStatus === 'VERIFIED',
-          activeRequirementsCount: activeReqs.length,
-          activeRequirements: activeReqs,
-        };
-      }),
-    );
+    let mapped = ngos.map((n) => {
+      const obj = n.toObject();
+      const activeReqs = (obj.requirements || []).filter((r) => r.status === 'ACTIVE');
+      const ngoCoords = parseLatLngPair(obj.latitude, obj.longitude);
+      const distanceKm =
+        latLng.valid && ngoCoords.valid
+          ? haversineDistanceKm(latLng.lat, latLng.lng, ngoCoords.lat, ngoCoords.lng)
+          : null;
+      return {
+        ...obj,
+        id: n._id.toString(),
+        isVerified: n.verificationStatus === 'VERIFIED',
+        activeRequirementsCount: activeReqs.length,
+        activeRequirements: activeReqs,
+        distanceKm,
+      };
+    });
+
+    if (latLng.valid) {
+      mapped = mapped
+        .filter((n) => n.distanceKm !== null && n.distanceKm <= radiusKm)
+        .sort((a, b) => a.distanceKm - b.distanceKm);
+    }
+
+    return res.json(mapped);
   } catch (err) {
     return next(err);
   }

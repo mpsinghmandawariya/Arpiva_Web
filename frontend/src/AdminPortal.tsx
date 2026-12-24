@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { useAuth } from './AuthContext';
-import { ArpivaMark, AuthImage, DonationJourneyBar, LightboxModal, NotificationBell, StatusBadge } from './components';
+import { AboutUsView, ArpivaMark, AuthImage, DonationJourneyBar, LightboxModal, NotificationBell, StatusBadge } from './components';
+import { detectBrowserGps, lookupPlaceCoordinates, parseLatLng } from './geo';
 
 export function AdminPortal() {
   const { user, logout } = useAuth();
-  const [tab, setTab] = useState<'dashboard' | 'users' | 'ngos' | 'pickers' | 'donations' | 'marketplace' | 'incidents' | 'categories' | 'complaints' | 'reports' | 'settings'>('dashboard');
+  const [tab, setTab] = useState<'dashboard' | 'users' | 'ngos' | 'pickers' | 'donations' | 'marketplace' | 'incidents' | 'categories' | 'complaints' | 'reports' | 'settings' | 'about'>('dashboard');
   const [metrics, setMetrics] = useState<any>({});
   const [charts, setCharts] = useState<any>({});
   const [recentActivity, setRecentActivity] = useState<any[]>([]);
@@ -20,6 +21,14 @@ export function AdminPortal() {
   const [incType, setIncType] = useState('FLOOD');
   const [incUrgency, setIncUrgency] = useState('CRITICAL');
   const [incLoc, setIncLoc] = useState('');
+  const [incLat, setIncLat] = useState('');
+  const [incLng, setIncLng] = useState('');
+  const [streamConnected, setStreamConnected] = useState(false);
+  const [respondTarget, setRespondTarget] = useState<any>(null);
+  const [respStatus, setRespStatus] = useState<'RESPONDING' | 'RELIEF_DISPATCHED' | 'ON_SITE' | 'RESOLVED'>('RESPONDING');
+  const [respMsg, setRespMsg] = useState('');
+  const [respLat, setRespLat] = useState('');
+  const [respLng, setRespLng] = useState('');
   const [incFamilies, setIncFamilies] = useState(10);
   const [incGoal, setIncGoal] = useState(100000);
   const [incBeneficiary, setIncBeneficiary] = useState('');
@@ -126,6 +135,19 @@ export function AdminPortal() {
 
   useEffect(() => {
     load();
+    const es = new EventSource('/api/v1/incidents/stream');
+    es.addEventListener('connected', () => setStreamConnected(true));
+    const refreshIncidents = (notice?: string) => {
+      if (notice) showToast(notice);
+      api.get('/admin/incidents').then((r) => setIncidents(r.data || [])).catch(() => {});
+    };
+    es.addEventListener('incident_reported', () => refreshIncidents('🚨 New community emergency appeal received for review!'));
+    es.addEventListener('incident_created', () => refreshIncidents());
+    es.addEventListener('incident_verified', () => refreshIncidents());
+    es.addEventListener('incident_response', () => refreshIncidents('🚑 Live responder update posted on incident.'));
+    es.addEventListener('incident_donation', () => refreshIncidents());
+    es.onerror = () => setStreamConnected(false);
+    return () => es.close();
   }, []);
 
   const verifyNgo = async (id: string, status: 'VERIFIED' | 'REJECTED' | 'MORE_INFO_REQUIRED', reason = 'Admin review') => {
@@ -360,23 +382,52 @@ export function AdminPortal() {
 
   const createAdminIncident = async (e: React.FormEvent) => {
     e.preventDefault();
+    const coords = parseLatLng(incLat, incLng);
+    if ((incLat.trim() || incLng.trim()) && !coords) {
+      showToast('Enter valid latitude and longitude coordinates.', true);
+      return;
+    }
     try {
       await api.post('/admin/incidents', {
         title: incTitle,
         incidentType: incType,
         urgency: incUrgency,
         location: incLoc,
+        ...(coords ? { latitude: coords.lat, longitude: coords.lng } : {}),
         affectedFamiliesCount: Number(incFamilies),
         goalAmountInr: Number(incGoal),
         beneficiarySummary: incBeneficiary,
         story: incStory,
         upiId: incUpi.trim() || undefined,
       });
-      setIncTitle(''); setIncLoc(''); setIncBeneficiary(''); setIncStory(''); setIncUpi('');
-      showToast('Incident relief panel verified & opened!');
+      setIncTitle(''); setIncLoc(''); setIncLat(''); setIncLng(''); setIncBeneficiary(''); setIncStory(''); setIncUpi('');
+      showToast('Incident relief panel verified & broadcast live!');
       await load();
     } catch (err: any) {
       showToast(err?.response?.data?.message || 'Failed to open incident relief.', true);
+    }
+  };
+
+  const submitAdminLiveResponse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!respondTarget) return;
+    const coords = parseLatLng(respLat, respLng);
+    if ((respLat.trim() || respLng.trim()) && !coords) {
+      showToast('Enter valid responder latitude/longitude.', true);
+      return;
+    }
+    try {
+      await api.post(`/incidents/${respondTarget._id}/respond`, {
+        status: respStatus,
+        message: respMsg,
+        ...(coords ? { latitude: coords.lat, longitude: coords.lng } : {}),
+      });
+      showToast(`Broadcasted real-time command response (${respStatus})!`);
+      setRespondTarget(null);
+      setRespMsg('');
+      await load();
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Failed to send response.', true);
     }
   };
 
@@ -416,7 +467,9 @@ export function AdminPortal() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="sidebar-brand"><ArpivaMark /> ARPIVA • Admin</div>
+        <button type="button" className="sidebar-brand sidebar-brand-btn" title="Go to Dashboard" onClick={() => setTab('dashboard')}>
+          <ArpivaMark /> ARPIVA • Admin
+        </button>
         <button className={`nav-btn ${tab === 'dashboard' ? 'active' : ''}`} onClick={() => setTab('dashboard')}>Dashboard & Analytics</button>
         <button className={`nav-btn ${tab === 'users' ? 'active' : ''}`} onClick={() => setTab('users')}>Users ({users.length})</button>
         <button className={`nav-btn ${tab === 'ngos' ? 'active' : ''}`} onClick={() => setTab('ngos')}>
@@ -440,6 +493,7 @@ export function AdminPortal() {
         </button>
         <button className={`nav-btn ${tab === 'reports' ? 'active' : ''}`} onClick={() => setTab('reports')}>Reports, QR & Audit</button>
         <button className={`nav-btn ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>Settings</button>
+        <button className={`nav-btn ${tab === 'about' ? 'active' : ''}`} onClick={() => setTab('about')}>About Us</button>
 
         <div style={{ marginTop: 'auto', paddingTop: 16 }}>
           <div style={{ fontSize: 12.5, opacity: 0.85, marginBottom: 8 }}>{user?.email}</div>
@@ -560,34 +614,39 @@ export function AdminPortal() {
                   <button key={r} className={`chip ${roleFilter === r ? 'active' : ''}`} onClick={() => setRoleFilter(r)}>{r}</button>
                 ))}
               </div>
-              <div className="grid-2">
+              <div className="user-compact-grid">
                 {filteredUsers.map((u) => (
-                  <div key={u._id} className="card card-hover">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <strong>{u.fullName}</strong>
-                      <div style={{ display: 'flex', gap: 6 }}>
+                  <div key={u._id} className="user-compact-card">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <strong style={{ fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{u.fullName}</strong>
+                      <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
                         <StatusBadge status={u.role} />
                         <StatusBadge status={u.active ? 'ACTIVE' : 'SUSPENDED'} />
                       </div>
                     </div>
-                    <p style={{ fontSize: 13, color: 'var(--muted)', margin: '6px 0 10px' }}>{u.email} {u.mobile ? `• ${u.mobile}` : ''}</p>
+                    <div style={{ fontSize: 12, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {u.email}{u.mobile ? ` • ${u.mobile}` : ''}
+                    </div>
                     {u.suspensionReason && !u.active && (
-                      <div style={{ fontSize: 12, color: 'var(--danger)', marginBottom: 8 }}>Reason: {u.suspensionReason}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--danger)' }}>Reason: {u.suspensionReason}</div>
                     )}
                     {u.role !== 'ADMIN' && (
-                      <button
-                        className={`btn btn-sm ${u.active ? 'btn-danger' : 'btn-primary'}`}
-                        onClick={() => {
-                          setReasonText('');
-                          setReasonModal({
-                            title: `${u.active ? 'Suspend' : 'Activate'} ${u.fullName}`,
-                            placeholder: 'Enter audit reason...',
-                            onConfirm: (r) => toggleUser(u, r),
-                          });
-                        }}
-                      >
-                        {u.active ? 'Suspend Account' : 'Activate Account'}
-                      </button>
+                      <div style={{ marginTop: 2 }}>
+                        <button
+                          className={`btn btn-sm ${u.active ? 'btn-danger' : 'btn-primary'}`}
+                          style={{ padding: '4px 10px', fontSize: 11.5 }}
+                          onClick={() => {
+                            setReasonText('');
+                            setReasonModal({
+                              title: `${u.active ? 'Suspend' : 'Activate'} ${u.fullName}`,
+                              placeholder: 'Enter audit reason...',
+                              onConfirm: (r) => toggleUser(u, r),
+                            });
+                          }}
+                        >
+                          {u.active ? 'Suspend' : 'Activate'}
+                        </button>
+                      </div>
                     )}
                   </div>
                 ))}
@@ -610,6 +669,7 @@ export function AdminPortal() {
                     </div>
                     <p style={{ fontSize: 13, color: 'var(--muted)', margin: '6px 0' }}>
                       {n.location} • Reg: {n.registrationNumber || 'N/A'} • UPI: <strong>{n.upiId || 'Not set'}</strong>
+                      {' '}• {n.latitude != null && n.longitude != null ? `📍 ${n.latitude}, ${n.longitude}` : '⚠️ Location Coords Missing'}
                     </p>
                     <p style={{ fontSize: 13 }}>{n.description}</p>
                     {(n.imageUrl || n.documents?.length > 0) && (
@@ -623,7 +683,13 @@ export function AdminPortal() {
                       </div>
                     )}
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      <button className="btn btn-primary btn-sm" onClick={() => verifyNgo(n._id, 'VERIFIED')}>Approve</button>
+                      {n.verificationStatus === 'VERIFIED' ? (
+                        <button type="button" className="btn btn-outline btn-sm" disabled style={{ color: 'var(--success)', borderColor: 'var(--success)' }}>
+                          ✓ Approved
+                        </button>
+                      ) : (
+                        <button className="btn btn-primary btn-sm" onClick={() => verifyNgo(n._id, 'VERIFIED')}>Approve</button>
+                      )}
                       <button
                         className="btn btn-outline btn-sm"
                         onClick={() => {
@@ -692,7 +758,13 @@ export function AdminPortal() {
                       </div>
                     )}
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      <button className="btn btn-primary btn-sm" onClick={() => verifyPicker(p._id, 'VERIFIED')}>Approve</button>
+                      {p.verificationStatus === 'VERIFIED' ? (
+                        <button type="button" className="btn btn-outline btn-sm" disabled style={{ color: 'var(--success)', borderColor: 'var(--success)' }}>
+                          ✓ Approved
+                        </button>
+                      ) : (
+                        <button className="btn btn-primary btn-sm" onClick={() => verifyPicker(p._id, 'VERIFIED')}>Approve</button>
+                      )}
                       <button
                         className="btn btn-danger btn-sm"
                         onClick={() => {
@@ -799,7 +871,15 @@ export function AdminPortal() {
                   <div style={{ marginBottom: 10 }}><label className="label">Description</label><textarea className="input" rows={2} value={prodDesc} onChange={(e) => setProdDesc(e.target.value)} /></div>
                   <div style={{ marginBottom: 14 }}>
                     <label className="label">Product Photo (Optional)</label>
-                    <input type="file" accept="image/*" onChange={(e) => uploadProductPhoto(e.target.files?.[0])} />
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        uploadProductPhoto(f);
+                      }}
+                    />
                     {prodImageUrl && <div className="preview-grid"><AuthImage src={prodImageUrl} alt="Product" onZoom={setLightboxUrl} /></div>}
                   </div>
                   <button className="btn btn-primary">Publish Product to Marketplace</button>
@@ -890,6 +970,42 @@ export function AdminPortal() {
                   <div><label className="label">Families</label><input className="input" type="number" min={1} value={incFamilies} onChange={(e) => setIncFamilies(Number(e.target.value))} required /></div>
                   <div><label className="label">Goal (INR)</label><input className="input" type="number" min={500} value={incGoal} onChange={(e) => setIncGoal(Number(e.target.value))} required /></div>
                 </div>
+                <div style={{ background: '#f7f5ef', borderRadius: 10, padding: 10, marginBottom: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+                    <label className="label" style={{ marginBottom: 0 }}>Incident GPS Coordinates (Live Proximity Alerts)</label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={async () => {
+                          try {
+                            const gps = await detectBrowserGps();
+                            setIncLat(String(gps.latitude));
+                            setIncLng(String(gps.longitude));
+                            if (gps.city && !incLoc.trim()) setIncLoc([gps.city, gps.state].filter(Boolean).join(', '));
+                          } catch (err: any) { showToast(err?.message || 'GPS failed.', true); }
+                        }}
+                      >
+                        📍 Detect GPS
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={async () => {
+                          if (!incLoc.trim()) return;
+                          const f = await lookupPlaceCoordinates(incLoc);
+                          if (f) { setIncLat(String(f.latitude)); setIncLng(String(f.longitude)); }
+                        }}
+                      >
+                        🔍 Find
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid-2">
+                    <input className="input" placeholder="Latitude (optional)" value={incLat} onChange={(e) => setIncLat(e.target.value)} />
+                    <input className="input" placeholder="Longitude (optional)" value={incLng} onChange={(e) => setIncLng(e.target.value)} />
+                  </div>
+                </div>
                 <div style={{ marginBottom: 10 }}><label className="label">Beneficiary Summary</label><input className="input" value={incBeneficiary} onChange={(e) => setIncBeneficiary(e.target.value)} required /></div>
                 <div style={{ marginBottom: 10 }}><label className="label">UPI ID (Optional)</label><input className="input" value={incUpi} onChange={(e) => setIncUpi(e.target.value)} placeholder="relief@okicici" /></div>
                 <div style={{ marginBottom: 14 }}><label className="label">Story & Verification Note</label><textarea className="input" rows={3} value={incStory} onChange={(e) => setIncStory(e.target.value)} required /></div>
@@ -897,22 +1013,54 @@ export function AdminPortal() {
               </form>
 
               <div className="card">
-                <h2 style={{ marginTop: 0 }}>All Incident Campaigns ({incidents.length})</h2>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <h2 style={{ margin: 0 }}>All Incident Campaigns ({incidents.length})</h2>
+                  <span className={`badge ${streamConnected ? 'badge-success' : 'badge-neutral'}`}>
+                    {streamConnected ? '🟢 LIVE FEED' : 'CONNECTING'}
+                  </span>
+                </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                   {incidents.map((inc) => (
                     <div key={inc._id} className="incident-card" style={{ padding: 14 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <strong>{inc.title}</strong>
-                        <StatusBadge status={inc.verificationStatus} />
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          {inc.responseStatus && <span className="badge badge-info">{inc.responseStatus}</span>}
+                          <StatusBadge status={inc.verificationStatus} />
+                        </div>
                       </div>
                       <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>
                         {inc.campaignCode} • {inc.incidentType} • {inc.location}
+                        {inc.latitude != null && inc.longitude != null ? ` • 📍 ${inc.latitude}, ${inc.longitude}` : ''}
                       </div>
                       <div style={{ fontSize: 13 }}>
                         <strong>₹{inc.raisedAmountInr}</strong> / ₹{inc.goalAmountInr} ({inc.supportersCount} donors)
                       </div>
+                      {(inc.liveResponses || [])[0] && (
+                        <div style={{ fontSize: 12, background: '#f7f5ef', padding: '6px 8px', borderRadius: 8 }}>
+                          <strong>{inc.liveResponses[0].responderName}:</strong> {inc.liveResponses[0].message}
+                        </div>
+                      )}
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <button className="btn btn-primary btn-sm" onClick={() => verifyIncident(inc._id, 'VERIFIED')}>Approve / Open</button>
+                        {inc.verificationStatus === 'VERIFIED' ? (
+                          <button type="button" className="btn btn-outline btn-sm" disabled style={{ color: 'var(--success)', borderColor: 'var(--success)' }}>
+                            ✓ Approved
+                          </button>
+                        ) : (
+                          <button className="btn btn-primary btn-sm" onClick={() => verifyIncident(inc._id, 'VERIFIED')}>Approve / Open</button>
+                        )}
+                        <button
+                          className="btn btn-accent btn-sm"
+                          onClick={() => {
+                            setRespondTarget(inc);
+                            setRespStatus('RESPONDING');
+                            setRespMsg('');
+                            setRespLat(inc.latitude != null ? String(inc.latitude) : '');
+                            setRespLng(inc.longitude != null ? String(inc.longitude) : '');
+                          }}
+                        >
+                          🚑 Live Response
+                        </button>
                         <button className="btn btn-outline btn-sm" onClick={() => verifyIncident(inc._id, 'CLOSED')}>Close</button>
                         <button className="btn btn-danger btn-sm" onClick={() => verifyIncident(inc._id, 'REJECTED')}>Reject</button>
                       </div>
@@ -1095,6 +1243,8 @@ export function AdminPortal() {
             </form>
           )}
 
+          {tab === 'about' && <AboutUsView roleLabel="Admin" />}
+
           {upiModalNgo && (
             <div className="modal-backdrop" onClick={() => setUpiModalNgo(null)}>
               <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={saveNgoUpi}>
@@ -1188,6 +1338,54 @@ export function AdminPortal() {
                 <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                   <button type="button" className="btn btn-outline" onClick={() => setReasonModal(null)}>Cancel</button>
                   <button className="btn btn-primary">Confirm</button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {respondTarget && (
+            <div className="modal-backdrop" onClick={() => setRespondTarget(null)}>
+              <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={submitAdminLiveResponse}>
+                <h3 style={{ marginTop: 0 }}>Broadcast Real-Time Command Response</h3>
+                <p style={{ fontSize: 13, color: 'var(--muted)' }}>{respondTarget.title}</p>
+                <div style={{ marginBottom: 10 }}>
+                  <label className="label">Response Stage</label>
+                  <select className="input" value={respStatus} onChange={(e) => setRespStatus(e.target.value as any)}>
+                    <option value="RESPONDING">RESPONDING</option>
+                    <option value="RELIEF_DISPATCHED">RELIEF_DISPATCHED</option>
+                    <option value="ON_SITE">ON_SITE</option>
+                    <option value="RESOLVED">RESOLVED</option>
+                  </select>
+                </div>
+                <div style={{ marginBottom: 10 }}>
+                  <label className="label">Real-Time Update</label>
+                  <textarea className="input" rows={3} value={respMsg} onChange={(e) => setRespMsg(e.target.value)} required placeholder="Relief coordinator dispatched with emergency funds..." />
+                </div>
+                <div style={{ marginBottom: 14 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <label className="label" style={{ marginBottom: 0 }}>Responder GPS (Optional)</label>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={async () => {
+                        try {
+                          const gps = await detectBrowserGps();
+                          setRespLat(String(gps.latitude));
+                          setRespLng(String(gps.longitude));
+                        } catch (err: any) { showToast(err?.message || 'GPS failed.', true); }
+                      }}
+                    >
+                      📍 Stamp Live GPS
+                    </button>
+                  </div>
+                  <div className="grid-2">
+                    <input className="input" placeholder="Lat" value={respLat} onChange={(e) => setRespLat(e.target.value)} />
+                    <input className="input" placeholder="Lng" value={respLng} onChange={(e) => setRespLng(e.target.value)} />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                  <button type="button" className="btn btn-outline" onClick={() => setRespondTarget(null)}>Cancel</button>
+                  <button className="btn btn-danger">Send Live Update</button>
                 </div>
               </form>
             </div>

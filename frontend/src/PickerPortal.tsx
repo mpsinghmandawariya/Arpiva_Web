@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { useAuth } from './AuthContext';
-import { ArpivaMark, AuthImage, DonationJourneyBar, LightboxModal, NotificationBell, StatusBadge } from './components';
+import { AboutUsView, ArpivaMark, AuthImage, DonationJourneyBar, LightboxModal, NotificationBell, StatusBadge } from './components';
 
 export function PickerPortal() {
   const { user, logout } = useAuth();
-  const [tab, setTab] = useState<'dashboard' | 'active' | 'pool' | 'proofs' | 'history' | 'profile'>('dashboard');
+  const [tab, setTab] = useState<'dashboard' | 'active' | 'pool' | 'proofs' | 'history' | 'profile' | 'about'>('dashboard');
   const [picker, setPicker] = useState<any>(null);
   const [openJobs, setOpenJobs] = useState<any[]>([]);
   const [myJobs, setMyJobs] = useState<any[]>([]);
@@ -316,7 +316,9 @@ export function PickerPortal() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="sidebar-brand"><ArpivaMark /> ARPIVA • Picker</div>
+        <button type="button" className="sidebar-brand sidebar-brand-btn" title="Go to Dashboard" onClick={() => setTab('dashboard')}>
+          <ArpivaMark /> ARPIVA • Picker
+        </button>
         <button className={`nav-btn ${tab === 'dashboard' ? 'active' : ''}`} onClick={() => setTab('dashboard')}>Dashboard</button>
         <button className={`nav-btn ${tab === 'active' ? 'active' : ''}`} onClick={() => setTab('active')}>
           Assigned & Active {activeJobs.length > 0 && <span className="nav-pill-count">{activeJobs.length}</span>}
@@ -332,6 +334,9 @@ export function PickerPortal() {
         </button>
         <button className={`nav-btn ${tab === 'profile' ? 'active' : ''}`} onClick={() => setTab('profile')}>
           Profile & ID Docs
+        </button>
+        <button className={`nav-btn ${tab === 'about' ? 'active' : ''}`} onClick={() => setTab('about')}>
+          About Us
         </button>
         <div style={{ marginTop: 'auto', paddingTop: 16 }}>
           <div style={{ fontSize: 13, opacity: 0.85, marginBottom: 8 }}>{user?.fullName}</div>
@@ -358,7 +363,9 @@ export function PickerPortal() {
         </header>
 
         <main className="main-area fade-in">
-          {!picker ? (
+          {tab === 'about' ? (
+            <AboutUsView roleLabel="Picker" />
+          ) : !picker ? (
             <form className="card" style={{ maxWidth: 560 }} onSubmit={registerPicker}>
               <h2 style={{ marginTop: 0 }}>Complete Picker Registration</h2>
               <p style={{ color: 'var(--muted)', fontSize: 14 }}>
@@ -512,8 +519,13 @@ export function PickerPortal() {
               {tab === 'proofs' && (
                 <>
                   <h2 style={{ marginTop: 0 }}>Uploaded Pickup & Delivery Proofs</h2>
-                  <div className="grid-2">
-                    {myJobs.filter((j) => j.pickupProofPhotos?.length > 0 || j.deliveryProofPhotos?.length > 0).map((job) => (
+                  {myJobs.filter((j) => j.pickupProofPhotos?.length > 0 || j.deliveryProofPhotos?.length > 0).length === 0 ? (
+                    <div className="card" style={{ color: 'var(--muted)' }}>
+                      No pickup or delivery proof photos uploaded yet. Upload proofs inside your Active Deliveries tab.
+                    </div>
+                  ) : (
+                    <div className="grid-2">
+                      {myJobs.filter((j) => j.pickupProofPhotos?.length > 0 || j.deliveryProofPhotos?.length > 0).map((job) => (
                       <div key={job._id} className="card">
                         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                           <strong>{job.donationCode}</strong>
@@ -537,7 +549,8 @@ export function PickerPortal() {
                         )}
                       </div>
                     ))}
-                  </div>
+                    </div>
+                  )}
                 </>
               )}
 
