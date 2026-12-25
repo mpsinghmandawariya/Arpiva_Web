@@ -3,6 +3,7 @@ import express from 'express';
 import helmet from 'helmet';
 import { env } from './config/env.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { injectionSanitizer } from './middleware/security.js';
 import adminRoutes from './routes/admin.routes.js';
 import authRoutes from './routes/auth.routes.js';
 import donationsRoutes from './routes/donations.routes.js';
@@ -15,7 +16,13 @@ import usersRoutes from './routes/users.routes.js';
 
 export function createApp() {
   const app = express();
-  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+  app.disable('x-powered-by');
+  app.use(
+    helmet({
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+    }),
+  );
   app.use(
     cors({
       origin: env.corsOrigin === '*' ? '*' : env.corsOrigin.split(',').map((o) => o.trim()),
@@ -23,6 +30,7 @@ export function createApp() {
     }),
   );
   app.use(express.json({ limit: '2mb' }));
+  app.use(injectionSanitizer);
 
   const prefix = env.apiPrefix;
   app.use(`${prefix}/auth`, authRoutes);

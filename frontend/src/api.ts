@@ -2,6 +2,41 @@ import axios from 'axios';
 
 export const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 
+export interface ParsedApiError {
+  message: string;
+  fieldErrors: Record<string, string>;
+}
+
+export function extractApiError(err: any, fallback = 'Something went wrong. Please check your inputs and try again.'): ParsedApiError {
+  const data = err?.response?.data;
+  if (!err?.response) {
+    return {
+      message: 'Unable to reach ARPIVA server. Please check your connection and try again.',
+      fieldErrors: {},
+    };
+  }
+  const fieldErrors: Record<string, string> = {};
+  if (data?.fieldErrors && typeof data.fieldErrors === 'object') {
+    for (const [k, v] of Object.entries(data.fieldErrors)) {
+      if (typeof v === 'string' && v.trim()) {
+        fieldErrors[k] = v;
+      }
+    }
+  }
+  if (Array.isArray(data?.issues)) {
+    for (const issue of data.issues) {
+      if (issue?.field && issue?.message && !fieldErrors[issue.field]) {
+        fieldErrors[issue.field] = String(issue.message);
+      }
+    }
+  }
+  const message =
+    typeof data?.message === 'string' && data.message.trim()
+      ? data.message.trim()
+      : fallback;
+  return { message, fieldErrors };
+}
+
 export const api = axios.create({
   baseURL: API_BASE,
   headers: { 'Content-Type': 'application/json' },

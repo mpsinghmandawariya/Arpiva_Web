@@ -133,5 +133,10 @@ donationSchema.index(
   { donorId: 1, idempotencyKey: 1 },
   { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } },
 );
+donationSchema.index({ donorId: 1, createdAt: -1 });
+donationSchema.index({ ngoId: 1, status: 1, createdAt: -1 });
+donationSchema.index({ status: 1, createdAt: -1 });
+donationSchema.index({ 'assignments.pickerId': 1, 'assignments.status': 1 });
+donationSchema.index({ 'items.categoryName': 1 });
 
 export const Donation = mongoose.model('Donation', donationSchema);

@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { api } from './api';
+import { api, extractApiError } from './api';
 import { useAuth, UserRole } from './AuthContext';
-import { AboutUsView, ArpivaMark } from './components';
+import { AboutUsView, ArpivaMark, FormErrorBanner } from './components';
 import { detectBrowserGps, lookupPlaceCoordinates, parseLatLng } from './geo';
 
 function AuthHeroPanel({ title, subtitle }: { title: string; subtitle: string }) {
@@ -102,16 +102,32 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPwd, setShowPwd] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const nextFields: Record<string, string> = {};
+    if (identifier.trim().length < 3) {
+      nextFields.identifier = 'Enter your registered email address or mobile number.';
+    }
+    if (!password) {
+      nextFields.password = 'Enter your password.';
+    }
+    if (Object.keys(nextFields).length > 0) {
+      setFieldErrors(nextFields);
+      setError('Please complete all required sign-in fields.');
+      return;
+    }
     setError('');
+    setFieldErrors({});
     setBusy(true);
     try {
-      await login(identifier, password);
+      await login(identifier.trim(), password);
     } catch (err: any) {
-      setError(err?.response?.data?.message || 'Sign in failed.');
+      const parsed = extractApiError(err, 'Sign in failed. Verify your credentials and try again.');
+      setError(parsed.message);
+      setFieldErrors(parsed.fieldErrors);
     } finally {
       setBusy(false);
     }
@@ -124,22 +140,35 @@ export function LoginPage() {
         subtitle="Transparent MERN donation logistics connecting Donors, verified NGOs, Field Pickers, and Administrators from doorstep pickup to verified distribution."
       />
       <div className="auth-panel">
-        <form className="card fade-in" style={{ width: '100%', maxWidth: 430 }} onSubmit={onSubmit}>
+        <form className="card fade-in" style={{ width: '100%', maxWidth: 430 }} onSubmit={onSubmit} noValidate>
           <h2 style={{ marginTop: 0 }}>Welcome back</h2>
           <p style={{ color: 'var(--muted)', fontSize: 14 }}>Sign in to your ARPIVA workspace</p>
-          {error && <div className="badge badge-danger" style={{ display: 'block', marginBottom: 12, padding: 10 }}>{error}</div>}
+          <FormErrorBanner error={error} fieldErrors={fieldErrors} onDismiss={() => { setError(''); setFieldErrors({}); }} />
           <div style={{ marginBottom: 14 }}>
             <label className="label">Email or Mobile</label>
-            <input className="input" value={identifier} onChange={(e) => setIdentifier(e.target.value)} required placeholder="you@example.com" />
+            <input
+              className={`input ${fieldErrors.identifier ? 'input-error' : ''}`}
+              value={identifier}
+              onChange={(e) => {
+                setIdentifier(e.target.value);
+                if (fieldErrors.identifier) setFieldErrors((p) => ({ ...p, identifier: '' }));
+              }}
+              required
+              placeholder="you@example.com"
+            />
+            {fieldErrors.identifier && <span className="field-error-text">{fieldErrors.identifier}</span>}
           </div>
           <div style={{ marginBottom: 10 }}>
             <label className="label">Password</label>
             <div style={{ display: 'flex', gap: 6 }}>
               <input
-                className="input"
+                className={`input ${fieldErrors.password ? 'input-error' : ''}`}
                 type={showPwd ? 'text' : 'password'}
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (fieldErrors.password) setFieldErrors((p) => ({ ...p, password: '' }));
+                }}
                 required
                 placeholder="Enter password"
               />
@@ -147,6 +176,7 @@ export function LoginPage() {
                 {showPwd ? 'Hide' : 'Show'}
               </button>
             </div>
+            {fieldErrors.password && <span className="field-error-text">{fieldErrors.password}</span>}
           </div>
           <div style={{ textAlign: 'right', marginBottom: 16 }}>
             <Link to="/forgot-password" style={{ fontSize: 13, color: 'var(--primary)', fontWeight: 600 }}>
@@ -179,10 +209,12 @@ export function RegisterPage() {
   const [lngStr, setLngStr] = useState('');
   const [locBusy, setLocBusy] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
   const detectRegGps = async () => {
     setError('');
+    setFieldErrors({});
     setLocBusy(true);
     try {
       const gps = await detectBrowserGps();
@@ -198,7 +230,9 @@ export function RegisterPage() {
 
   const lookupRegCity = async () => {
     setError('');
+    setFieldErrors({});
     if (!city.trim()) {
+      setFieldErrors({ city: 'Enter your city or pincode first to look up coordinates.' });
       setError('Enter your city or pincode first to find coordinates.');
       return;
     }
@@ -206,6 +240,7 @@ export function RegisterPage() {
     try {
       const found = await lookupPlaceCoordinates(city);
       if (!found) {
+        setFieldErrors({ city: 'Could not find coordinates for that place.' });
         setError('Could not find coordinates for that city. Try another city name or enter lat/lng.');
       } else {
         setLatStr(String(found.latitude));
@@ -218,29 +253,42 @@ export function RegisterPage() {
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    const nextFields: Record<string, string> = {};
+    if (fullName.trim().length < 2) nextFields.fullName = 'Full name must be at least 2 characters.';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) nextFields.email = 'Enter a valid email address.';
+    if (mobile.trim() && !/^\+?[0-9]{10,15}$/.test(mobile.trim())) nextFields.mobile = 'Enter a valid 10-15 digit mobile number.';
+    if (!/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,72}$/.test(password)) {
+      nextFields.password = 'Password must be 8-72 characters with uppercase, lowercase, and a number.';
+    }
     if (password !== confirmPwd) {
-      setError('Passwords do not match.');
-      return;
+      nextFields.confirmPwd = 'Confirm password must match the password above.';
     }
     const coords = parseLatLng(latStr, lngStr);
     if ((latStr.trim() || lngStr.trim()) && !coords) {
-      setError('Enter valid latitude (-90 to 90) and longitude (-180 to 180) coordinates.');
+      nextFields.coordinates = 'Enter valid latitude (-90 to 90) and longitude (-180 to 180).';
+    }
+    if (Object.keys(nextFields).length > 0) {
+      setFieldErrors(nextFields);
+      setError('Please correct the highlighted registration fields.');
       return;
     }
+    setError('');
+    setFieldErrors({});
     setBusy(true);
     try {
       await register({
-        fullName,
-        email,
-        mobile,
+        fullName: fullName.trim(),
+        email: email.trim(),
+        mobile: mobile.trim(),
         password,
         role,
         city: city.trim() || undefined,
         ...(coords ? { latitude: coords.lat, longitude: coords.lng } : {}),
       });
     } catch (err: any) {
-      setError(err?.response?.data?.message || 'Registration failed.');
+      const parsed = extractApiError(err, 'Registration failed.');
+      setError(parsed.message);
+      setFieldErrors(parsed.fieldErrors);
     } finally {
       setBusy(false);
     }
@@ -253,21 +301,24 @@ export function RegisterPage() {
         subtitle="Create a Donor account to donate items, funds, or relief; register your verified NGO; or sign up as a Field Picker."
       />
       <div className="auth-panel">
-        <form className="card fade-in" style={{ width: '100%', maxWidth: 450 }} onSubmit={onSubmit}>
+        <form className="card fade-in" style={{ width: '100%', maxWidth: 450 }} onSubmit={onSubmit} noValidate>
           <h2 style={{ marginTop: 0 }}>Create Account</h2>
-          {error && <div className="badge badge-danger" style={{ display: 'block', marginBottom: 12, padding: 10 }}>{error}</div>}
+          <FormErrorBanner error={error} fieldErrors={fieldErrors} onDismiss={() => { setError(''); setFieldErrors({}); }} />
           <div style={{ marginBottom: 12 }}>
             <label className="label">Full Name</label>
-            <input className="input" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
+            <input className={`input ${fieldErrors.fullName ? 'input-error' : ''}`} value={fullName} onChange={(e) => setFullName(e.target.value)} required />
+            {fieldErrors.fullName && <span className="field-error-text">{fieldErrors.fullName}</span>}
           </div>
           <div className="grid-2" style={{ gap: 10, marginBottom: 12 }}>
             <div>
               <label className="label">Email</label>
-              <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+              <input className={`input ${fieldErrors.email ? 'input-error' : ''}`} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+              {fieldErrors.email && <span className="field-error-text">{fieldErrors.email}</span>}
             </div>
             <div>
               <label className="label">Mobile (Optional)</label>
-              <input className="input" value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="9876543210" />
+              <input className={`input ${fieldErrors.mobile ? 'input-error' : ''}`} value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="9876543210" />
+              {fieldErrors.mobile && <span className="field-error-text">{fieldErrors.mobile}</span>}
             </div>
           </div>
           <div style={{ marginBottom: 12 }}>
@@ -303,19 +354,21 @@ export function RegisterPage() {
                 onChange={(e) => setLatStr(e.target.value)}
               />
               <input
-                className="input"
+                className={`input ${fieldErrors.coordinates ? 'input-error' : ''}`}
                 style={{ flex: 1, minWidth: 100 }}
                 placeholder="Lng"
                 value={lngStr}
                 onChange={(e) => setLngStr(e.target.value)}
               />
             </div>
+            {fieldErrors.city && <span className="field-error-text">{fieldErrors.city}</span>}
+            {fieldErrors.coordinates && <span className="field-error-text">{fieldErrors.coordinates}</span>}
           </div>
           <div style={{ marginBottom: 12 }}>
             <label className="label">Password</label>
             <div style={{ display: 'flex', gap: 6 }}>
               <input
-                className="input"
+                className={`input ${fieldErrors.password ? 'input-error' : ''}`}
                 type={showPwd ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -326,17 +379,19 @@ export function RegisterPage() {
                 {showPwd ? 'Hide' : 'Show'}
               </button>
             </div>
+            {fieldErrors.password && <span className="field-error-text">{fieldErrors.password}</span>}
           </div>
           <div style={{ marginBottom: 16 }}>
             <label className="label">Confirm Password</label>
             <input
-              className="input"
+              className={`input ${fieldErrors.confirmPwd ? 'input-error' : ''}`}
               type={showPwd ? 'text' : 'password'}
               value={confirmPwd}
               onChange={(e) => setConfirmPwd(e.target.value)}
               required
               placeholder="Re-enter password"
             />
+            {fieldErrors.confirmPwd && <span className="field-error-text">{fieldErrors.confirmPwd}</span>}
           </div>
           <button className="btn btn-primary" style={{ width: '100%' }} disabled={busy}>
             {busy ? 'Creating...' : 'Create Account'}
@@ -360,14 +415,21 @@ export function ForgotPasswordPage() {
   const [notice, setNotice] = useState('');
   const [devPreviewToken, setDevPreviewToken] = useState('');
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
   const requestReset = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (identifier.trim().length < 3) {
+      setFieldErrors({ identifier: 'Enter your registered email or mobile number.' });
+      setError('Enter your registered email or mobile number first.');
+      return;
+    }
     setError('');
+    setFieldErrors({});
     setBusy(true);
     try {
-      const res = await api.post('/auth/forgot-password', { identifier });
+      const res = await api.post('/auth/forgot-password', { identifier: identifier.trim() });
       setNotice(res.data?.note || res.data?.message || 'Reset verification prepared.');
       if (res.data?.devOnlyResetToken) {
         setDevPreviewToken(res.data.devOnlyResetToken);
@@ -375,7 +437,9 @@ export function ForgotPasswordPage() {
       }
       setStep('reset');
     } catch (err: any) {
-      setError(err?.response?.data?.message || 'Could not request password reset.');
+      const parsed = extractApiError(err, 'Could not request password reset.');
+      setError(parsed.message);
+      setFieldErrors(parsed.fieldErrors);
     } finally {
       setBusy(false);
     }
@@ -383,17 +447,29 @@ export function ForgotPasswordPage() {
 
   const submitReset = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    const nextFields: Record<string, string> = {};
+    if (!token.trim()) nextFields.token = 'Enter your verification / reset token.';
+    if (!/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,72}$/.test(newPassword)) {
+      nextFields.newPassword = 'Password must be 8-72 chars with uppercase, lowercase, and a number.';
+    }
     if (newPassword !== confirmPassword) {
-      setError('Passwords do not match.');
+      nextFields.confirmPassword = 'Passwords do not match.';
+    }
+    if (Object.keys(nextFields).length > 0) {
+      setFieldErrors(nextFields);
+      setError('Please resolve the form validation errors below.');
       return;
     }
+    setError('');
+    setFieldErrors({});
     setBusy(true);
     try {
-      await api.post('/auth/reset-password', { token, newPassword });
+      await api.post('/auth/reset-password', { token: token.trim(), newPassword });
       navigate('/login');
     } catch (err: any) {
-      setError(err?.response?.data?.message || 'Password reset failed.');
+      const parsed = extractApiError(err, 'Password reset failed.');
+      setError(parsed.message);
+      setFieldErrors(parsed.fieldErrors);
     } finally {
       setBusy(false);
     }
@@ -408,7 +484,7 @@ export function ForgotPasswordPage() {
       <div className="auth-panel">
         <div className="card fade-in" style={{ width: '100%', maxWidth: 440 }}>
           <h2 style={{ marginTop: 0 }}>Forgot Password</h2>
-          {error && <div className="badge badge-danger" style={{ display: 'block', marginBottom: 12, padding: 10 }}>{error}</div>}
+          <FormErrorBanner error={error} fieldErrors={fieldErrors} onDismiss={() => { setError(''); setFieldErrors({}); }} />
           {notice && <div className="badge badge-info" style={{ display: 'block', marginBottom: 12, padding: 10, lineHeight: 1.4 }}>{notice}</div>}
           {devPreviewToken && (
             <div className="badge badge-warning" style={{ display: 'block', marginBottom: 12, padding: 10, wordBreak: 'break-all' }}>
@@ -417,28 +493,32 @@ export function ForgotPasswordPage() {
           )}
 
           {step === 'request' ? (
-            <form onSubmit={requestReset}>
+            <form onSubmit={requestReset} noValidate>
               <div style={{ marginBottom: 16 }}>
                 <label className="label">Registered Email or Mobile</label>
-                <input className="input" value={identifier} onChange={(e) => setIdentifier(e.target.value)} required placeholder="you@example.com" />
+                <input className={`input ${fieldErrors.identifier ? 'input-error' : ''}`} value={identifier} onChange={(e) => setIdentifier(e.target.value)} required placeholder="you@example.com" />
+                {fieldErrors.identifier && <span className="field-error-text">{fieldErrors.identifier}</span>}
               </div>
               <button className="btn btn-primary" style={{ width: '100%' }} disabled={busy}>
                 {busy ? 'Preparing...' : 'Continue to Verification'}
               </button>
             </form>
           ) : (
-            <form onSubmit={submitReset}>
+            <form onSubmit={submitReset} noValidate>
               <div style={{ marginBottom: 12 }}>
                 <label className="label">Verification / Reset Token</label>
-                <input className="input" value={token} onChange={(e) => setToken(e.target.value)} required placeholder="Enter single-use reset token" />
+                <input className={`input ${fieldErrors.token ? 'input-error' : ''}`} value={token} onChange={(e) => setToken(e.target.value)} required placeholder="Enter single-use reset token" />
+                {fieldErrors.token && <span className="field-error-text">{fieldErrors.token}</span>}
               </div>
               <div style={{ marginBottom: 12 }}>
                 <label className="label">New Password</label>
-                <input className="input" type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required placeholder="8+ chars, upper, lower, number" />
+                <input className={`input ${fieldErrors.newPassword ? 'input-error' : ''}`} type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required placeholder="8+ chars, upper, lower, number" />
+                {fieldErrors.newPassword && <span className="field-error-text">{fieldErrors.newPassword}</span>}
               </div>
               <div style={{ marginBottom: 16 }}>
                 <label className="label">Confirm New Password</label>
-                <input className="input" type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required />
+                <input className={`input ${fieldErrors.confirmPassword ? 'input-error' : ''}`} type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required />
+                {fieldErrors.confirmPassword && <span className="field-error-text">{fieldErrors.confirmPassword}</span>}
               </div>
               <button className="btn btn-primary" style={{ width: '100%' }} disabled={busy}>
                 {busy ? 'Updating...' : 'Change Password'}

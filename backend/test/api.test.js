@@ -852,4 +852,66 @@ describe('ARPIVA MERN Backend API', () => {
       .send({ items: [{ categoryName: 'Books', itemName: '   ', quantity: 0 }] })
       .expect(400);
   });
+
+  it('exposes liveness, readiness, DB pool status, indexes, injection defense, and structured field errors', async () => {
+    const health = await request(app).get('/api/v1/health').expect(200);
+    expect(health.body.status).toBe('ok');
+    expect(health.body.database.status).toBe('up');
+    expect(health.body.database.pool.maxPoolSize).toBeGreaterThanOrEqual(2);
+    expect(health.body.storage.status).toBe('ok');
+
+    const live = await request(app).get('/api/v1/health/live').expect(200);
+    expect(live.body.status).toBe('alive');
+
+    const ready = await request(app).get('/api/v1/health/ready').expect(200);
+    expect(ready.body.ready).toBe(true);
+
+    // Sync & verify custom database indexes exist on core collections
+    await Promise.all([
+      mongoose.model('User').syncIndexes(),
+      mongoose.model('Ngo').syncIndexes(),
+      mongoose.model('Donation').syncIndexes(),
+      mongoose.model('IncidentCampaign').syncIndexes(),
+      mongoose.model('MarketplaceOrder').syncIndexes(),
+      mongoose.model('Notification').syncIndexes(),
+    ]);
+    const donIndexes = await mongoose.model('Donation').collection.indexes();
+    expect(donIndexes.some((idx) => idx.key?.ngoId === 1 && idx.key?.status === 1)).toBe(true);
+    expect(donIndexes.some((idx) => idx.key?.['assignments.pickerId'] === 1)).toBe(true);
+
+    // NoSQL operator injection ($ne / $gt) & dot-path traversal blocked with 400
+    await request(app)
+      .post('/api/v1/auth/login')
+      .send({ identifier: { $ne: null }, password: { $gt: '' } })
+      .expect(400);
+    await request(app)
+      .get('/api/v1/ngos?filter[$where]=1')
+      .expect(400);
+    await request(app)
+      .post('/api/v1/auth/login')
+      .send({ identifier: 'a@b.com', 'profile.role': 'ADMIN', password: 'Password123' })
+      .expect(400);
+
+    // SQL injection probes in auth/search blocked with 400
+    await request(app)
+      .post('/api/v1/auth/login')
+      .send({ identifier: "' OR '1'='1", password: 'Password123' })
+      .expect(400);
+    await request(app)
+      .get('/api/v1/ngos?search=test%20UNION%20SELECT%20passwordHash%20FROM%20users')
+      .expect(400);
+    await request(app)
+      .get('/api/v1/ngos?search=x%3B%20DROP%20TABLE%20users%3B--')
+      .expect(400);
+
+    // Zod validation errors expose descriptive fieldErrors
+    const badReg = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ fullName: 'A', email: 'not-an-email', password: 'short' })
+      .expect(400);
+    expect(badReg.body.fieldErrors).toBeTruthy();
+    expect(badReg.body.fieldErrors.fullName).toBeTruthy();
+    expect(badReg.body.fieldErrors.email).toBeTruthy();
+    expect(badReg.body.fieldErrors.password).toBeTruthy();
+  });
 });

@@ -1,5 +1,8 @@
+import { constants as fsConstants } from 'node:fs';
+import fs from 'node:fs/promises';
 import { Router } from 'express';
-import mongoose from 'mongoose';
+import { getDatabaseHealth } from '../config/db.js';
+import { env } from '../config/env.js';
 import { Category, SystemSetting } from '../models/Misc.js';
 import { Ngo } from '../models/Ngo.js';
 import { MAX_DONATION_RADIUS_KM, haversineDistanceKm, parseLatLngPair } from '../utils/geo.js';
@@ -8,13 +11,54 @@ import { resolveStoragePath } from '../utils/storage.js';
 
 const router = Router();
 
-router.get('/health', async (_req, res) => {
-  const dbUp = mongoose.connection.readyState === 1;
-  return res.status(dbUp ? 200 : 503).json({
-    status: dbUp ? 'ok' : 'degraded',
+async function checkStorageWritable() {
+  try {
+    await fs.mkdir(env.storageRoot, { recursive: true });
+    await fs.access(env.storageRoot, fsConstants.R_OK | fsConstants.W_OK);
+    return { status: 'ok' };
+  } catch (err) {
+    return { status: 'error', message: err?.message || 'Storage inaccessible' };
+  }
+}
+
+router.get('/health/live', (_req, res) => {
+  return res.status(200).json({
+    status: 'alive',
+    service: 'arpiva-mern-backend',
+    uptimeSeconds: Math.round(process.uptime()),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+router.get('/health/ready', async (_req, res) => {
+  const [database, storage] = await Promise.all([getDatabaseHealth(), checkStorageWritable()]);
+  const ready = database.status === 'up' && storage.status === 'ok';
+  return res.status(ready ? 200 : 503).json({
+    status: ready ? 'ready' : 'not_ready',
+    ready,
     service: 'arpiva-mern-backend',
     timestamp: new Date().toISOString(),
-    database: { status: dbUp ? 'up' : 'down' },
+    database,
+    storage,
+  });
+});
+
+router.get('/health', async (_req, res) => {
+  const [database, storage] = await Promise.all([getDatabaseHealth(), checkStorageWritable()]);
+  const healthy = database.status === 'up' && storage.status === 'ok';
+  const mem = process.memoryUsage();
+  return res.status(healthy ? 200 : 503).json({
+    status: healthy ? 'ok' : 'degraded',
+    service: 'arpiva-mern-backend',
+    uptimeSeconds: Math.round(process.uptime()),
+    timestamp: new Date().toISOString(),
+    database,
+    storage,
+    cdnEnabled: Boolean(env.cdnBaseUrl),
+    memoryMb: {
+      rss: Math.round(mem.rss / (1024 * 1024)),
+      heapUsed: Math.round(mem.heapUsed / (1024 * 1024)),
+    },
   });
 });
 
@@ -140,6 +184,9 @@ router.get('/ngos/:id/logo', async (req, res, next) => {
     if (!logo) return res.status(404).json({ statusCode: 404, message: 'NGO logo not found.' });
     res.setHeader('Content-Type', logo.mimeType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    res.setHeader('CDN-Cache-Control', 'public, max-age=3600');
+    res.setHeader('Vary', 'Accept-Encoding');
     return res.sendFile(resolveStoragePath(logo.filePath));
   } catch (err) {
     return next(err);

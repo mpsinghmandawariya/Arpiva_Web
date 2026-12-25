@@ -29,6 +29,10 @@ services:
       PORT: 3000
       API_PREFIX: /api/v1
       MONGO_URI: ${MONGO_URI:-mongodb://mongo:27017/arpiva}
+      MONGO_MAX_POOL_SIZE: ${MONGO_MAX_POOL_SIZE:-25}
+      MONGO_MIN_POOL_SIZE: ${MONGO_MIN_POOL_SIZE:-2}
+      MONGO_MAX_IDLE_TIME_MS: ${MONGO_MAX_IDLE_TIME_MS:-60000}
+      CDN_BASE_URL: ${CDN_BASE_URL:-}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080,http://localhost:5173}
       # Provide a 32+ character secret via shell env or a root .env file before booting production
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-}
@@ -46,6 +50,7 @@ services:
       dockerfile: Dockerfile
       args:
         VITE_API_BASE_URL: /api/v1
+        VITE_CDN_BASE_URL: ${VITE_CDN_BASE_URL:-}
     restart: unless-stopped
     depends_on:
       backend:

@@ -264,7 +264,7 @@ ARPIVA includes automated **GitHub Actions CI/CD** workflows and multi-stage **D
 
 Triggered automatically on every push or pull request targeting `master` or `main` (and via manual `workflow_dispatch`):
 
-1. **`backend-test`** — Spins up a clean `mongo:7` service container, installs backend dependencies (`npm ci`), and runs the 12-case Vitest + Supertest integration suite (`npm test`).
+1. **`backend-test`** — Spins up a clean `mongo:7` service container, installs backend dependencies (`npm ci`), and runs the 13-case Vitest + Supertest integration suite (`npm test`).
 2. **`frontend-build`** — Installs frontend dependencies (`npm ci`), runs strict TypeScript typechecking (`npx tsc --noEmit`), builds the Vite bundle (`npm run build`), and uploads `frontend/dist` as a workflow artifact.
 3. **`docker-verify`** — Validates `docker-compose.yml` (`docker compose config -q`) and verifies both `backend/Dockerfile` and `frontend/Dockerfile` build cleanly with Buildx cache (without pushing).
 
@@ -293,8 +293,16 @@ $env:JWT_ACCESS_SECRET="replace_with_a_strong_random_secret_at_least_32_characte
 docker compose up --build -d
 ```
 
-- Frontend (Nginx + SPA + `/api` proxy): `http://localhost:8080`
-- Backend Health Check: `http://localhost:3000/api/v1/health`
+- Frontend (Nginx + SPA + `/api` proxy + `/healthz` probe): `http://localhost:8080`
+- Backend Health Checks: `GET /api/v1/health`, `GET /api/v1/health/live`, `GET /api/v1/health/ready`
+
+### 4. Performance, CDN, Database & Security Architecture
+
+- **CDN & Edge Caching:** Set optional `VITE_CDN_BASE_URL` (e.g., `https://cdn.example.com`) at frontend build time to rewrite Vite asset URLs and inject `<link rel="preconnect">` hints (`frontend/vite.config.ts`, `frontend/src/cdn.ts`). Nginx (`frontend/nginx.conf`) enables gzip compression and long-lived immutable `Cache-Control` / `CDN-Cache-Control` headers for `/assets/`, and `GET /api/v1/ngos/:id/logo` emits public edge cache headers.
+- **Code Splitting:** `App.tsx` lazily loads each route and role portal (`DonorPortal`, `NgoPortal`, `PickerPortal`, `AdminPortal`, `AuthPages`) via `React.lazy` + `<Suspense>`, while `vite.config.ts` splits vendor chunks (`react-vendor`, `router-vendor`, `qr-vendor`, `http-vendor`).
+- **MongoDB Indexes & Connection Pooling:** Compound indexes across all Mongoose models cover donor/NGO/picker/admin filters, geospatial coordinates, assignments, notifications, marketplace orders, and audit logs. Connection pooling (`MONGO_MAX_POOL_SIZE=25`, `MONGO_MIN_POOL_SIZE=2`, idle/socket timeouts) is configured in `backend/src/config/db.js`.
+- **SQL & NoSQL Injection Protection:** `backend/src/middleware/security.js` blocks MongoDB operator keys (`$ne`, `$gt`, `$where`, etc.), dot-path traversal keys, prototype-pollution keys, null bytes, and SQL injection patterns across `req.params`, `req.query`, and `req.body`, paired with `strictQuery`, `escapeRegex`, and Zod input validation.
+- **Clear Form Validation UX & Health Probes:** Backend `ZodError`/`ValidationError` handlers return structured `fieldErrors`, surfaced in the UI via accessible `<FormErrorBanner>` alerts and inline `.field-error-text` highlights. Live health probes expose `/api/v1/health`, `/api/v1/health/live`, `/api/v1/health/ready`, and Nginx `/healthz`.
 
 To stop the containers while preserving MongoDB and uploaded files volumes:
 

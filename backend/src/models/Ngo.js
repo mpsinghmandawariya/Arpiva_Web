@@ -75,4 +75,9 @@ const ngoSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+ngoSchema.index({ isActive: 1, verificationStatus: 1, organizationName: 1 });
+ngoSchema.index({ acceptedCategories: 1, isActive: 1, verificationStatus: 1 });
+ngoSchema.index({ latitude: 1, longitude: 1 });
+ngoSchema.index({ createdAt: -1 });
+
 export const Ngo = mongoose.model('Ngo', ngoSchema);

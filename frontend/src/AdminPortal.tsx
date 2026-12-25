@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { useAuth } from './AuthContext';
-import { AboutUsView, ArpivaMark, AuthImage, DonationJourneyBar, LightboxModal, NotificationBell, StatusBadge } from './components';
+import { AboutUsView, ArpivaMark, AuthImage, DonationJourneyBar, FormErrorBanner, LightboxModal, NotificationBell, StatusBadge } from './components';
 import { detectBrowserGps, lookupPlaceCoordinates, parseLatLng } from './geo';
 
 export function AdminPortal() {
@@ -87,12 +87,22 @@ export function AdminPortal() {
   const [repCategory, setRepCategory] = useState('ALL');
   const [repRows, setRepRows] = useState<any[]>([]);
 
+  const [formError, setFormError] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
   const showToast = (text: string, isError = false) => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     setToast({ text, isError });
-    toastTimer.current = window.setTimeout(() => setToast(null), 4000);
+    if (isError) {
+      setFormError(text);
+    } else {
+      setFormError(null);
+    }
+    toastTimer.current = window.setTimeout(() => setToast(null), isError ? 7500 : 4000);
   };
+
+  useEffect(() => {
+    setFormError(null);
+  }, [tab]);
 
   const load = async () => {
     try {
@@ -517,6 +527,7 @@ export function AdminPortal() {
         </header>
 
         <main className="main-area fade-in">
+          <FormErrorBanner error={formError} onDismiss={() => setFormError(null)} />
           {tab === 'dashboard' && (
             <>
               <div className="hero-banner">
@@ -1392,7 +1403,14 @@ export function AdminPortal() {
           )}
 
           <LightboxModal url={lightboxUrl} onClose={() => setLightboxUrl(null)} />
-          {toast && <div className={`toast ${toast.isError ? 'error' : ''}`}>{toast.text}</div>}
+          {toast && (
+            <div className={`toast ${toast.isError ? 'error' : ''}`} role={toast.isError ? 'alert' : 'status'}>
+              <span>{toast.text}</span>
+              <button type="button" className="toast-close" aria-label="Dismiss message" onClick={() => setToast(null)}>
+                ×
+              </button>
+            </div>
+          )}
         </main>
       </div>
     </div>

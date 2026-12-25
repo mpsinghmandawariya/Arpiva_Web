@@ -22,9 +22,14 @@ const authLimiter = rateLimit({
 const PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,72}$/;
 
 const registerSchema = z.object({
-  fullName: z.string().trim().min(2).max(100),
-  email: z.string().trim().email().max(160),
-  mobile: z.string().trim().regex(/^\+?[0-9]{10,15}$/).optional().or(z.literal('')),
+  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(100),
+  email: z.string().trim().email('Enter a valid email address.').max(160),
+  mobile: z
+    .string()
+    .trim()
+    .regex(/^\+?[0-9]{10,15}$/, 'Mobile number must be 10-15 digits.')
+    .optional()
+    .or(z.literal('')),
   password: z.string().regex(PASSWORD_REGEX, 'Password must be 8-72 chars with uppercase, lowercase, and a number.'),
   role: z.enum(['DONOR', 'NGO', 'PICKER', 'ADMIN']).optional(),
   city: z.string().trim().max(120).optional(),
@@ -33,8 +38,8 @@ const registerSchema = z.object({
 });
 
 const loginSchema = z.object({
-  identifier: z.string().trim().min(3),
-  password: z.string().min(1),
+  identifier: z.string().trim().min(3, 'Enter your registered email address or mobile number.'),
+  password: z.string().min(1, 'Password is required.'),
 });
 
 function hashToken(raw) {

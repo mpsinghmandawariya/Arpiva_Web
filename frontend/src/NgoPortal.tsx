@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { useAuth } from './AuthContext';
-import { AboutUsView, ArpivaMark, AuthImage, DonationJourneyBar, LightboxModal, NotificationBell, ProductVisual, StatusBadge } from './components';
+import { AboutUsView, ArpivaMark, AuthImage, DonationJourneyBar, FormErrorBanner, LightboxModal, NotificationBell, ProductVisual, StatusBadge } from './components';
 import { detectBrowserGps, haversineKm, lookupPlaceCoordinates, parseLatLng } from './geo';
 
 const ALL_CATEGORIES = [
@@ -46,6 +46,7 @@ export function NgoPortal() {
   const [donationFilter, setDonationFilter] = useState<string>('ALL');
 
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
@@ -118,9 +119,18 @@ export function NgoPortal() {
 
   const showToast = (text: string, isError = false) => {
     setToast({ text, isError });
+    if (isError) {
+      setFormError(text);
+    } else {
+      setFormError(null);
+    }
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 4000);
+    toastTimer.current = window.setTimeout(() => setToast(null), isError ? 7500 : 4000);
   };
+
+  useEffect(() => {
+    setFormError(null);
+  }, [tab]);
 
   const load = async () => {
     try {
@@ -612,6 +622,7 @@ export function NgoPortal() {
         </header>
 
         <main className="main-area fade-in">
+          <FormErrorBanner error={formError} onDismiss={() => setFormError(null)} />
           {tab === 'about' ? (
             <AboutUsView roleLabel="NGO" />
           ) : !ngo ? (
@@ -1570,7 +1581,14 @@ export function NgoPortal() {
           )}
 
           <LightboxModal url={lightboxUrl} onClose={() => setLightboxUrl(null)} />
-          {toast && <div className={`toast ${toast.isError ? 'error' : ''}`}>{toast.text}</div>}
+          {toast && (
+            <div className={`toast ${toast.isError ? 'error' : ''}`} role={toast.isError ? 'alert' : 'status'}>
+              <span>{toast.text}</span>
+              <button type="button" className="toast-close" aria-label="Dismiss message" onClick={() => setToast(null)}>
+                ×
+              </button>
+            </div>
+          )}
         </main>
       </div>
     </div>

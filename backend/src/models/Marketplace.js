@@ -60,5 +60,10 @@ const marketplaceOrderSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+productSchema.index({ isActive: 1, categoryName: 1, name: 1 });
+marketplaceOrderSchema.index({ donorId: 1, createdAt: -1 });
+marketplaceOrderSchema.index({ ngoId: 1, status: 1, createdAt: -1 });
+marketplaceOrderSchema.index({ status: 1, createdAt: -1 });
+
 export const Product = mongoose.model('Product', productSchema);
 export const MarketplaceOrder = mongoose.model('MarketplaceOrder', marketplaceOrderSchema);

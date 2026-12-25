@@ -7,6 +7,7 @@ import {
   ArpivaMark,
   AuthImage,
   DonationJourneyBar,
+  FormErrorBanner,
   ImpactCertificateModal,
   LightboxModal,
   NotificationBell,
@@ -160,12 +161,22 @@ export function DonorPortal() {
   const [cmpDesc, setCmpDesc] = useState('');
   const [cmpDonationId, setCmpDonationId] = useState('');
 
+  const [formError, setFormError] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
   const showToast = (text: string, isError = false) => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     setToast({ text, isError });
-    toastTimer.current = window.setTimeout(() => setToast(null), 4000);
+    if (isError) {
+      setFormError(text);
+    } else {
+      setFormError(null);
+    }
+    toastTimer.current = window.setTimeout(() => setToast(null), isError ? 7500 : 4000);
   };
+
+  useEffect(() => {
+    setFormError(null);
+  }, [tab]);
 
   const applyIncidentCoords = (list: any[], loc: { lat: number; lng: number } | null) => {
     if (!loc) return list;
@@ -1156,6 +1167,7 @@ export function DonorPortal() {
         </header>
 
         <main className="main-area fade-in">
+          <FormErrorBanner error={formError} onDismiss={() => setFormError(null)} />
           {tab === 'explore' && (
             <>
               <div className="hero-banner">
@@ -3124,7 +3136,14 @@ export function DonorPortal() {
 
           <ImpactCertificateModal donation={certDonation} donorName={user?.fullName || 'Donor'} onClose={() => setCertDonation(null)} />
           <LightboxModal url={lightboxUrl} onClose={() => setLightboxUrl(null)} />
-          {toast && <div className={`toast ${toast.isError ? 'error' : ''}`}>{toast.text}</div>}
+          {toast && (
+            <div className={`toast ${toast.isError ? 'error' : ''}`} role={toast.isError ? 'alert' : 'status'}>
+              <span>{toast.text}</span>
+              <button type="button" className="toast-close" aria-label="Dismiss message" onClick={() => setToast(null)}>
+                ×
+              </button>
+            </div>
+          )}
         </main>
       </div>
     </div>

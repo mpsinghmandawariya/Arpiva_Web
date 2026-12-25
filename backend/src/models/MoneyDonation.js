@@ -15,4 +15,7 @@ const moneyDonationSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+moneyDonationSchema.index({ donorId: 1, createdAt: -1 });
+moneyDonationSchema.index({ ngoId: 1, createdAt: -1 });
+
 export const MoneyDonation = mongoose.model('MoneyDonation', moneyDonationSchema);

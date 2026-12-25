@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { useAuth } from './AuthContext';
-import { AboutUsView, ArpivaMark, AuthImage, DonationJourneyBar, LightboxModal, NotificationBell, StatusBadge } from './components';
+import { AboutUsView, ArpivaMark, AuthImage, DonationJourneyBar, FormErrorBanner, LightboxModal, NotificationBell, StatusBadge } from './components';
 
 export function PickerPortal() {
   const { user, logout } = useAuth();
@@ -11,6 +11,7 @@ export function PickerPortal() {
   const [myJobs, setMyJobs] = useState<any[]>([]);
 
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
@@ -36,9 +37,18 @@ export function PickerPortal() {
 
   const showToast = (text: string, isError = false) => {
     setToast({ text, isError });
+    if (isError) {
+      setFormError(text);
+    } else {
+      setFormError(null);
+    }
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 4000);
+    toastTimer.current = window.setTimeout(() => setToast(null), isError ? 7500 : 4000);
   };
+
+  useEffect(() => {
+    setFormError(null);
+  }, [tab]);
 
   const load = async () => {
     try {
@@ -363,6 +373,7 @@ export function PickerPortal() {
         </header>
 
         <main className="main-area fade-in">
+          <FormErrorBanner error={formError} onDismiss={() => setFormError(null)} />
           {tab === 'about' ? (
             <AboutUsView roleLabel="Picker" />
           ) : !picker ? (
@@ -634,6 +645,7 @@ export function PickerPortal() {
             <div className="modal-backdrop" onClick={() => setFailTarget(null)}>
               <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={submitFail}>
                 <h3 style={{ marginTop: 0 }}>Report Failed Pickup • {failTarget.donationCode}</h3>
+                <FormErrorBanner error={formError} onDismiss={() => setFormError(null)} />
                 <div style={{ marginBottom: 14 }}>
                   <label className="label">Failure Reason (required)</label>
                   <textarea className="input" rows={3} value={failReason} onChange={(e) => setFailReason(e.target.value)} required placeholder="Donor unavailable at address / invalid contact" />
@@ -647,7 +659,14 @@ export function PickerPortal() {
           )}
 
           <LightboxModal url={lightboxUrl} onClose={() => setLightboxUrl(null)} />
-          {toast && <div className={`toast ${toast.isError ? 'error' : ''}`}>{toast.text}</div>}
+          {toast && (
+            <div className={`toast ${toast.isError ? 'error' : ''}`} role={toast.isError ? 'alert' : 'status'}>
+              <span>{toast.text}</span>
+              <button type="button" className="toast-close" aria-label="Dismiss message" onClick={() => setToast(null)}>
+                ×
+              </button>
+            </div>
+          )}
         </main>
       </div>
     </div>

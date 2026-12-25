@@ -111,6 +111,19 @@ const uploadFileSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+categorySchema.index({ isActive: 1, categoryName: 1 });
+complaintSchema.index({ userId: 1, createdAt: -1 });
+complaintSchema.index({ status: 1, createdAt: -1 });
+notificationSchema.index({ userId: 1, isRead: 1, createdAt: -1 });
+auditLogSchema.index({ createdAt: -1 });
+auditLogSchema.index({ actorId: 1, createdAt: -1 });
+auditLogSchema.index({ entityType: 1, entityId: 1 });
+refreshTokenSchema.index({ userId: 1, revokedAt: 1 });
+refreshTokenSchema.index({ expiresAt: 1 });
+passwordResetTokenSchema.index({ expiresAt: 1 });
+uploadFileSchema.index({ uploadedBy: 1, createdAt: -1 });
+uploadFileSchema.index({ donationId: 1 });
+
 export const Category = mongoose.model('Category', categorySchema);
 export const Complaint = mongoose.model('Complaint', complaintSchema);
 export const Notification = mongoose.model('Notification', notificationSchema);

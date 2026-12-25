@@ -1,7 +1,64 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { api } from './api';
+import { resolveMediaUrl } from './cdn';
+
+export function FormErrorBanner({
+  error,
+  fieldErrors,
+  onDismiss,
+}: {
+  error?: string | null;
+  fieldErrors?: Record<string, string>;
+  onDismiss?: () => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const entries = Object.entries(fieldErrors || {}).filter(([, v]) => Boolean(v));
+
+  useEffect(() => {
+    if (error && ref.current) {
+      ref.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [error]);
+
+  if (!error && entries.length === 0) return null;
+
+  return (
+    <div ref={ref} className="form-error-banner" role="alert" aria-live="assertive">
+      <div>
+        <strong>⚠ {error || 'Please fix the highlighted form errors:'}</strong>
+        {entries.length > 0 && (
+          <ul className="form-error-list">
+            {entries.map(([field, msg]) => (
+              <li key={field}>
+                <strong>{field}:</strong> {msg}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {onDismiss && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss error"
+          style={{
+            background: 'transparent',
+            border: '1px solid #fecdca',
+            color: 'var(--danger)',
+            borderRadius: 6,
+            padding: '2px 8px',
+            cursor: 'pointer',
+            fontWeight: 700,
+          }}
+        >
+          ×
+        </button>
+      )}
+    </div>
+  );
+}
 
 export function ArpivaMark({ size = 34 }: { size?: number }) {
   return (
@@ -121,12 +178,17 @@ export function AuthImage({
     setBlobUrl('');
     setIsPdf(mimeType === 'application/pdf');
     if (!src) return;
-    if (src.startsWith('blob:') || src.startsWith('data:') || (src.includes('/ngos/') && src.includes('/logo'))) {
-      setBlobUrl(src);
+    const normalizedSrc = resolveMediaUrl(src);
+    if (
+      normalizedSrc.startsWith('blob:') ||
+      normalizedSrc.startsWith('data:') ||
+      (normalizedSrc.includes('/ngos/') && normalizedSrc.includes('/logo'))
+    ) {
+      setBlobUrl(normalizedSrc);
       return;
     }
     api
-      .get(resolveApiRelative(src), { responseType: 'blob' })
+      .get(resolveApiRelative(normalizedSrc), { responseType: 'blob' })
       .then((res) => {
         if (!active) return;
         const type = res.data?.type || mimeType || '';

@@ -39,4 +39,7 @@ const pickerSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+pickerSchema.index({ verificationStatus: 1, isActive: 1, isAvailable: 1 });
+pickerSchema.index({ city: 1, verificationStatus: 1 });
+
 export const Picker = mongoose.model('Picker', pickerSchema);

@@ -84,5 +84,11 @@ const incidentContributionSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+incidentCampaignSchema.index({ isActive: 1, verificationStatus: 1, responseStatus: 1, createdAt: -1 });
+incidentCampaignSchema.index({ managingNgoId: 1, createdAt: -1 });
+incidentCampaignSchema.index({ latitude: 1, longitude: 1 });
+incidentContributionSchema.index({ campaignId: 1, createdAt: -1 });
+incidentContributionSchema.index({ donorId: 1, createdAt: -1 });
+
 export const IncidentCampaign = mongoose.model('IncidentCampaign', incidentCampaignSchema);
 export const IncidentContribution = mongoose.model('IncidentContribution', incidentContributionSchema);
