@@ -1,0 +1,261 @@
+name: ARPIVA CD
+
+on:
+  push:
+    branches: [master, main]
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      deploy_target:
+        description: Deployment target (auto triggers any configured cloud secrets)
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - containers-only
+          - render
+          - vercel
+          - ssh-compose
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Pre-Release Verification
+    runs-on: ubuntu-latest
+
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Test backend API suite
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          PORT: '3000'
+          API_PREFIX: /api/v1
+          CORS_ORIGIN: http://localhost:5173
+          MONGO_URI: mongodb://127.0.0.1:27017/arpiva
+          JWT_ACCESS_SECRET: arpiva-cd-verify-secret-minimum-32-chars
+          STORAGE_ROOT: ./storage-cd
+        run: |
+          npm ci
+          npm test
+
+      - name: Typecheck and build frontend
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: /api/v1
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
+  publish-containers:
+    name: Build & Publish Container Images (GHCR)
+    needs: [verify]
+    runs-on: ubuntu-latest
+    outputs:
+      backend_image: ghcr.io/${{ steps.repo.outputs.owner }}/arpiva-backend
+      frontend_image: ghcr.io/${{ steps.repo.outputs.owner }}/arpiva-frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Normalize lowercase GHCR owner
+        id: repo
+        run: echo "owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract backend image metadata
+        id: meta_backend
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ steps.repo.outputs.owner }}/arpiva-backend
+          tags: |
+            type=sha,prefix=sha-
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Build and push backend container image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: true
+          tags: ${{ steps.meta_backend.outputs.tags }}
+          labels: ${{ steps.meta_backend.outputs.labels }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Extract frontend image metadata
+        id: meta_frontend
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ steps.repo.outputs.owner }}/arpiva-frontend
+          tags: |
+            type=sha,prefix=sha-
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Build and push frontend container image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          push: true
+          build-args: |
+            VITE_API_BASE_URL=${{ vars.VITE_API_BASE_URL || '/api/v1' }}
+          tags: ${{ steps.meta_frontend.outputs.tags }}
+          labels: ${{ steps.meta_frontend.outputs.labels }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+  deploy:
+    name: Deploy to Configured Target
+    needs: [publish-containers]
+    if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.deploy_target != 'containers-only' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 (for optional Vercel CLI)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Trigger configured deployment targets
+        env:
+          DEPLOY_TARGET: ${{ github.event.inputs.deploy_target || 'auto' }}
+          BACKEND_IMAGE: ${{ needs.publish-containers.outputs.backend_image }}
+          FRONTEND_IMAGE: ${{ needs.publish-containers.outputs.frontend_image }}
+          RENDER_BACKEND_DEPLOY_HOOK: ${{ secrets.RENDER_BACKEND_DEPLOY_HOOK }}
+          RENDER_FRONTEND_DEPLOY_HOOK: ${{ secrets.RENDER_FRONTEND_DEPLOY_HOOK }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || '/api/v1' }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          deployed=0
+
+          {
+            echo "## ARPIVA CD Summary"
+            echo "- **Backend Image:** \`${BACKEND_IMAGE}:latest\`"
+            echo "- **Frontend Image:** \`${FRONTEND_IMAGE}:latest\`"
+            echo "- **Target Mode:** \`${DEPLOY_TARGET}\`"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$DEPLOY_TARGET" == "auto" || "$DEPLOY_TARGET" == "render" ]]; then
+            render_ran=0
+            if [[ -n "${RENDER_BACKEND_DEPLOY_HOOK:-}" ]]; then
+              echo "Triggering Render backend deploy hook..."
+              curl -fsSL -X POST "$RENDER_BACKEND_DEPLOY_HOOK"
+              echo "- Render backend deploy hook triggered." >> "$GITHUB_STEP_SUMMARY"
+              render_ran=1
+              deployed=1
+            fi
+            if [[ -n "${RENDER_FRONTEND_DEPLOY_HOOK:-}" ]]; then
+              echo "Triggering Render frontend deploy hook..."
+              curl -fsSL -X POST "$RENDER_FRONTEND_DEPLOY_HOOK"
+              echo "- Render frontend deploy hook triggered." >> "$GITHUB_STEP_SUMMARY"
+              render_ran=1
+              deployed=1
+            fi
+            if [[ "$DEPLOY_TARGET" == "render" && "$render_ran" -eq 0 ]]; then
+              echo "::error::deploy_target=render selected, but neither RENDER_BACKEND_DEPLOY_HOOK nor RENDER_FRONTEND_DEPLOY_HOOK secret is set."
+              exit 1
+            fi
+          fi
+
+          if [[ "$DEPLOY_TARGET" == "auto" || "$DEPLOY_TARGET" == "vercel" ]]; then
+            if [[ -n "${VERCEL_TOKEN:-}" && -n "${VERCEL_ORG_ID:-}" && -n "${VERCEL_PROJECT_ID:-}" ]]; then
+              echo "Deploying frontend to Vercel production..."
+              npm install --global vercel
+              (
+                cd frontend
+                vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+                vercel build --prod --token="$VERCEL_TOKEN"
+                vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"
+              )
+              echo "- Vercel production frontend deployed." >> "$GITHUB_STEP_SUMMARY"
+              deployed=1
+            elif [[ "$DEPLOY_TARGET" == "vercel" ]]; then
+              echo "::error::deploy_target=vercel selected, but VERCEL_TOKEN, VERCEL_ORG_ID, and VERCEL_PROJECT_ID must all be set."
+              exit 1
+            fi
+          fi
+
+          if [[ "$DEPLOY_TARGET" == "auto" || "$DEPLOY_TARGET" == "ssh-compose" ]]; then
+            if [[ -n "${DEPLOY_HOST:-}" && -n "${DEPLOY_USER:-}" && -n "${DEPLOY_SSH_KEY:-}" ]]; then
+              echo "Deploying via SSH to ${DEPLOY_HOST}..."
+              mkdir -p ~/.ssh
+              chmod 700 ~/.ssh
+              printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+              chmod 600 ~/.ssh/deploy_key
+              ssh_port="${DEPLOY_PORT:-22}"
+              remote_dir="${DEPLOY_PATH:-~/arpiva}"
+              ssh-keyscan -p "$ssh_port" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+              ssh -i ~/.ssh/deploy_key -p "$ssh_port" "${DEPLOY_USER}@${DEPLOY_HOST}" \
+                "cd ${remote_dir} && ARPIVA_BACKEND_IMAGE='${BACKEND_IMAGE}:latest' ARPIVA_FRONTEND_IMAGE='${FRONTEND_IMAGE}:latest' docker compose pull backend frontend && ARPIVA_BACKEND_IMAGE='${BACKEND_IMAGE}:latest' ARPIVA_FRONTEND_IMAGE='${FRONTEND_IMAGE}:latest' docker compose up -d --no-build --remove-orphans"
+              rm -f ~/.ssh/deploy_key
+              echo "- SSH Docker Compose stack updated on \`${DEPLOY_HOST}\`." >> "$GITHUB_STEP_SUMMARY"
+              deployed=1
+            elif [[ "$DEPLOY_TARGET" == "ssh-compose" ]]; then
+              echo "::error::deploy_target=ssh-compose selected, but DEPLOY_HOST, DEPLOY_USER, and DEPLOY_SSH_KEY must all be set."
+              exit 1
+            fi
+          fi
+
+          if [[ "$deployed" -eq 0 ]]; then
+            echo "No external cloud deployment secrets configured; container images are published to GHCR."
+            echo "- No external cloud webhook/SSH secrets configured yet; GHCR container images published cleanly." >> "$GITHUB_STEP_SUMMARY"
+          fi

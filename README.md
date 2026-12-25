@@ -256,6 +256,54 @@ npm run build
 
 ---
 
+## CI/CD Pipeline & Containerized Deployment
+
+ARPIVA includes automated **GitHub Actions CI/CD** workflows and multi-stage **Docker / Docker Compose** configurations.
+
+### 1. Continuous Integration ([ci.yml](.github/workflows/ci.yml))
+
+Triggered automatically on every push or pull request targeting `master` or `main` (and via manual `workflow_dispatch`):
+
+1. **`backend-test`** — Spins up a clean `mongo:7` service container, installs backend dependencies (`npm ci`), and runs the 12-case Vitest + Supertest integration suite (`npm test`).
+2. **`frontend-build`** — Installs frontend dependencies (`npm ci`), runs strict TypeScript typechecking (`npx tsc --noEmit`), builds the Vite bundle (`npm run build`), and uploads `frontend/dist` as a workflow artifact.
+3. **`docker-verify`** — Validates `docker-compose.yml` (`docker compose config -q`) and verifies both `backend/Dockerfile` and `frontend/Dockerfile` build cleanly with Buildx cache (without pushing).
+
+### 2. Continuous Deployment ([cd.yml](.github/workflows/cd.yml))
+
+Triggered automatically on pushes to `master` / `main`, semantic tags (`v*.*.*`), or manually via `workflow_dispatch`:
+
+1. **`verify`** — Re-runs backend API integration tests and the frontend TypeScript + Vite build prior to release.
+2. **`publish-containers`** — Authenticates with **GitHub Container Registry (`ghcr.io`)** using the built-in `GITHUB_TOKEN` (`packages: write`) and builds/pushes:
+   - `ghcr.io/<github-owner>/arpiva-backend` (`latest`, branch ref, `sha-...`, and semver tags)
+   - `ghcr.io/<github-owner>/arpiva-frontend` (Nginx SPA + `/api/` reverse proxy with SSE support)
+3. **`deploy`** — Conditionally triggers any configured hosting target (unconfigured targets are skipped cleanly so GHCR publishing never fails):
+
+| Target | Required GitHub Repository Secrets / Variables |
+| :--- | :--- |
+| **Render** | `RENDER_BACKEND_DEPLOY_HOOK`, `RENDER_FRONTEND_DEPLOY_HOOK` |
+| **Vercel (Frontend)** | `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, and optional variable `VITE_API_BASE_URL` |
+| **SSH + Docker Compose** | `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, optional `DEPLOY_PORT`, optional `DEPLOY_PATH` |
+
+### 3. Running with Docker Compose Locally
+
+Ensure Docker Desktop is running, set a strong 32+ character `JWT_ACCESS_SECRET` in your shell (or root `.env`), and start the full stack (`mongo` + `backend` + `frontend`):
+
+```powershell
+$env:JWT_ACCESS_SECRET="replace_with_a_strong_random_secret_at_least_32_characters"
+docker compose up --build -d
+```
+
+- Frontend (Nginx + SPA + `/api` proxy): `http://localhost:8080`
+- Backend Health Check: `http://localhost:3000/api/v1/health`
+
+To stop the containers while preserving MongoDB and uploaded files volumes:
+
+```powershell
+docker compose down
+```
+
+---
+
 ## Current MVP Scope & Missing / Future-Phase Items
 
 The core workflows (Donor, NGO, Picker, Admin, Marketplace, Emergency Relief, Animals & Birds, File Uploads, and RBAC Security) are functional, while the following capabilities are intentionally outside the current MVP and planned for production hardening:
@@ -263,9 +311,9 @@ The core workflows (Donor, NGO, Picker, Admin, Marketplace, Emergency Relief, An
 1. **Live Payment Gateway Settlement:** UPI QR (`money-qr`, optional on Marketplace & Relief) and Marketplace/Relief test checkouts are intended for MVP transparency/testing only; live Razorpay/Stripe payment gateway webhooks and automatic bank settlement verification are not integrated yet.
 2. **Email / SMS OTP Provider:** `POST /api/v1/auth/forgot-password` generates hashed single-use reset tokens, and sets `externalDeliveryConfigured: false` (supporting a local dev preview flag `ALLOW_DEV_RESET_TOKEN_PREVIEW=true` instead of SMTP/Twilio email or SMS delivery).
 3. **Server-Side PDF Certificates & Public Verification Route:** Donors can print/save a browser-rendered **Certificate of Donation** modal (`window.print()`), whereas server-generated PDF downloads, 80G tax receipt numbering, and a public `/verify/:certId` lookup endpoint are not yet built.
-4. **Live GPS Tracking & WebSocket Notifications:** Tracking displays server-persisted timestamped status milestones (`statusEvents`) and notifications load via API fetch; live map routing and WebSockets/push notifications are not included yet.
-5. **Cloud Object Storage:** Files currently save to local disk under `backend/storage/`; cloud storage (S3/GCS/Cloudinary) is recommended before deploying to ephemeral cloud containers.
-6. **Frontend Automated Tests & CI:** The backend includes a Vitest + Supertest integration suite, while frontend automated component/E2E tests and a GitHub Actions workflow have not been added yet.
+4. **Live GPS Routing & Push Notifications:** Tracking displays server-persisted timestamped status milestones (`statusEvents`) and relief campaigns support live Server-Sent Events (`/api/v1/incidents/stream`); turn-by-turn GPS navigation and WebPush/FCM notifications are not included yet.
+5. **Cloud Object Storage:** Files currently save to local disk under `backend/storage/` (persisted via Docker volume `arpiva_storage` in Compose); cloud object storage (S3/GCS/Cloudinary) is recommended before scaling multi-replica containers.
+6. **Frontend Automated Component/E2E Tests:** Backend Vitest API tests, frontend TypeScript/Vite builds, Docker image verification, and GitHub Actions CI/CD pipelines are active; Playwright/Vitest frontend UI tests are planned next.
 
 ---
 
